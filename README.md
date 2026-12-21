@@ -24,15 +24,17 @@ Designed for **strictly under 20 MB background RAM**, **zero background SSD writ
 
 ## Key Features
 
-- **Single Portable App (`DSRWall.exe`):**
-  - No separate daemon `.exe` or external `shaders/` folder—HLSL shaders are embedded directly inside `DSRWall.exe`.
+- **Single Portable App Under 10 MB (`DSRWall.exe`):**
+  - Compiled with static runtime (`/MT`) and size optimization (`/O1 /Os /GL /LTCG`) into **one standalone `DSRWall.exe`** (~1.5 MB uncompressed, strictly under 10 MB download) with embedded HLSL shaders and zero external DLLs or daemon processes.
   - When you close the Studio window (`X`), **DSRWall** completely unloads the UI, ImGui, and UI GPU surfaces and trims its working set, staying in the system tray at **under 20 MB RAM** while playing continuously. Double-click the tray icon anytime to reopen the UI.
+- **Stop Wallpaper When Game Is Running:**
+  - One-click **Stop on Game** button in the top bar (and tray menu) automatically stops video decoding and rendering whenever an exclusive or borderless fullscreen game runs, and resumes smoothly when you exit the game.
 - **36 Built-In Wallpapers (Zero Steady Zoom-Only Clones):**
   - **3 Signature Base Wallpapers:** `Obsidian Waves`, `Alpine Twilight`, `Orchid Glass Prisms`.
   - **33 Exotic Real-Time Animated Scenes:** Spanning **Nature** (6), **Anime** (6), **Samurai** (5), **Aesthetic** (6), **Cyberpunk** (5), and **Cosmic** (5) themes, plus drag-and-drop for any local `.mp4` file.
 - **Extreme Low Heat, Battery & SSD Hygiene:**
   - Fixed-function GPU hardware video decoding (`IMFDXGIDeviceManager` / `D3D11VA`), high-resolution waitable timer pacing (zero CPU spin loops), Eco Cool 30 FPS / Bilinear default profile, and zero background disk thumbnail caching or frame-1 BMP dumps.
-- **Continuous Always-On Playback:** Runs continuously across desktop workspaces without pausing when windows open or maximize.
+- **Continuous Always-On Playback:** Runs continuously across desktop workspaces without pausing when regular windows open or maximize.
 
 ---
 

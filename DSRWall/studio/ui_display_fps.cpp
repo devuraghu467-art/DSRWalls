@@ -92,7 +92,9 @@ void RenderDisplayFpsTab(StudioState& st) {
         changed |= ImGui::SliderFloat("Playback Speed", &d.playbackSpeed, 0.25f, 2.00f, "%.2fx");
         changed |= theme::GlassToggle("Flip-Model VSync (Zero Busy-Wait)", &d.vsync, "Synchronizes to VBlank via high-res waitable objects.");
         changed |= theme::GlassToggle("Continuous Always-On Play", &st.config.power.alwaysOnDefault,
-            "Keeps wallpaper running smoothly at all times without pausing when apps open.");
+            "Keeps wallpaper running smoothly at all times without pausing when regular windows open.");
+        changed |= theme::GlassToggle("Stop Wallpaper When Game Is Running", &st.config.power.pauseWhenGameRunning,
+            "Automatically stops video decoding and rendering whenever a fullscreen or borderless game runs.");
         changed |= theme::GlassToggle("Eco Cool Mode (30 FPS / Low Heat)", &st.config.power.performanceBoost,
             "Caps framerate at 30 FPS for minimal battery drain, SSD hygiene, and cool laptop temps.");
         changed |= theme::GlassToggle("Auto Battery Cap on Unplug", &st.config.power.autoBatteryProfile);

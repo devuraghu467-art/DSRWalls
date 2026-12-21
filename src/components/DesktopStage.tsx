@@ -1,12 +1,18 @@
 import { useEffect, useRef } from 'react';
-import { Monitor, Pause, Play, Volume2, VolumeX } from 'lucide-react';
+import { Gamepad2, Monitor, Pause, Play, Volume2, VolumeX } from 'lucide-react';
 import { LiveWallpaperCanvas } from './LiveWallpaperCanvas';
-import type { PlaybackSettings, WallpaperEntry } from '../utils/wallpaperRules';
+import {
+  isWallpaperStopped,
+  type PlaybackSettings,
+  type WallpaperEntry,
+} from '../utils/wallpaperRules';
 
 interface DesktopStageProps {
   wallpaper: WallpaperEntry;
   settings: PlaybackSettings;
   effectiveFps: number;
+  gameRunningPreview: boolean;
+  onToggleGamePreview: () => void;
   onTogglePause: () => void;
   onToggleMute: () => void;
   onDropFiles: (files: FileList) => void;
@@ -16,18 +22,22 @@ export function DesktopStage({
   wallpaper,
   settings,
   effectiveFps,
+  gameRunningPreview,
+  onToggleGamePreview,
   onTogglePause,
   onToggleMute,
   onDropFiles,
 }: DesktopStageProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const stoppedForGame = settings.pauseWhileGaming && gameRunningPreview;
+  const effectivePaused = isWallpaperStopped(settings, gameRunningPreview);
 
   useEffect(() => {
     const vid = videoRef.current;
     if (!vid) return;
     vid.playbackRate = settings.playbackSpeed;
     vid.muted = settings.muted;
-    if (settings.paused) {
+    if (effectivePaused) {
       vid.pause();
     } else {
       vid.play().catch(() => {});
@@ -35,7 +45,7 @@ export function DesktopStage({
   }, [
     wallpaper.id,
     wallpaper.videoUrl,
-    settings.paused,
+    effectivePaused,
     settings.muted,
     settings.playbackSpeed,
   ]);
@@ -66,7 +76,7 @@ export function DesktopStage({
               ref={videoRef}
               key={wallpaper.videoUrl}
               src={wallpaper.videoUrl}
-              autoPlay={!settings.paused}
+              autoPlay={!effectivePaused}
               loop
               muted={settings.muted}
               playsInline
@@ -76,7 +86,7 @@ export function DesktopStage({
             <LiveWallpaperCanvas
               sceneId={wallpaper.liveSceneId}
               fps={effectiveFps}
-              paused={settings.paused}
+              paused={effectivePaused}
               speed={settings.playbackSpeed}
               className="h-full w-full object-cover"
             />
@@ -86,7 +96,7 @@ export function DesktopStage({
               alt={wallpaper.title}
               referrerPolicy="no-referrer"
               className={`h-full w-full object-cover transition-transform duration-700 ${
-                settings.paused ? '' : 'animate-wallpaper-drift'
+                effectivePaused ? '' : 'animate-wallpaper-drift'
               }`}
             />
           )}
@@ -98,11 +108,13 @@ export function DesktopStage({
           <div className="pointer-events-none absolute inset-x-0 bottom-0 flex h-9 items-center justify-between border-t border-white/10 bg-[#090612]/70 px-4 backdrop-blur-md">
             <div className="flex items-center gap-2 text-xs text-purple-100/80">
               <Monitor className="h-3.5 w-3.5 text-purple-300" aria-hidden="true" />
-              <span>Windows Desktop</span>
+              <span>
+                {stoppedForGame ? 'Stopped (Game Running)' : 'Windows Desktop'}
+              </span>
             </div>
             <div className="h-1 w-12 bg-purple-200/30" />
             <div className="text-xs font-mono tabular-nums text-purple-200/75">
-              {effectiveFps} FPS · {settings.resolution}
+              {stoppedForGame ? '0 FPS · Idle' : `${effectiveFps} FPS · ${settings.resolution}`}
             </div>
           </div>
         </div>
@@ -117,22 +129,39 @@ export function DesktopStage({
               {wallpaper.title}
             </h2>
             <p className="mt-1 text-xs text-purple-200/70 font-mono tabular-nums">
-              {wallpaper.resolutionLabel} · {effectiveFps} FPS ·{' '}
+              {wallpaper.resolutionLabel} · {stoppedForGame ? 'Stopped for Game' : `${effectiveFps} FPS`} ·{' '}
               {settings.continuousAlwaysOn ? 'Always-On' : 'Pause on Focus'}
             </p>
 
             <div className="mt-5 space-y-2.5 border-t border-purple-200/10 pt-4 text-xs text-purple-200/75">
               <div className="flex items-center justify-between">
                 <span>Playback Engine</span>
-                <span className="font-mono text-purple-100">Zero-Copy GPU</span>
+                <span className="font-mono text-purple-100">
+                  {stoppedForGame ? 'Stopped (Game Active)' : 'Zero-Copy GPU'}
+                </span>
               </div>
               <div className="flex items-center justify-between">
                 <span>Background SSD Writes</span>
                 <span className="font-mono text-emerald-400">0 / min</span>
               </div>
-              <div className="flex items-center justify-between">
-                <span>MP4 Drag &amp; Drop</span>
-                <span className="text-purple-100">Drop onto preview</span>
+              <div className="flex items-center justify-between gap-2">
+                <span>Stop on Game</span>
+                {settings.pauseWhileGaming ? (
+                  <button
+                    type="button"
+                    onClick={onToggleGamePreview}
+                    className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                      gameRunningPreview
+                        ? 'border-amber-400/50 bg-amber-500/20 text-amber-200'
+                        : 'border-purple-300/25 bg-purple-950/60 text-purple-100 hover:bg-purple-900/70'
+                    }`}
+                  >
+                    <Gamepad2 className="h-3 w-3" aria-hidden="true" />
+                    <span>{gameRunningPreview ? 'Exit Game Sim' : 'Simulate Game'}</span>
+                  </button>
+                ) : (
+                  <span className="text-purple-200/60">Off</span>
+                )}
               </div>
             </div>
           </div>

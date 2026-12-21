@@ -76,6 +76,7 @@ export const INITIAL_WALLPAPERS: WallpaperEntry[] = [
 
 export interface PlaybackSettings {
   continuousAlwaysOn: boolean;
+  pauseWhileGaming: boolean;
   ecoCoolMode: boolean;
   targetFps: number; // 24, 30, 60, 120
   resolution: ResolutionPreset;
@@ -96,6 +97,7 @@ export interface PowerEstimate {
 
 export const DEFAULT_SETTINGS: PlaybackSettings = {
   continuousAlwaysOn: true,
+  pauseWhileGaming: false,
   ecoCoolMode: true,
   targetFps: 30,
   resolution: 'Native',
@@ -105,6 +107,13 @@ export const DEFAULT_SETTINGS: PlaybackSettings = {
   lowBatteryCap: true,
   zeroSsdWriteMode: true,
 };
+
+export function isWallpaperStopped(
+  settings: PlaybackSettings,
+  gameRunning: boolean
+): boolean {
+  return settings.paused || (settings.pauseWhileGaming && gameRunning);
+}
 
 export function computeEffectivePower(settings: PlaybackSettings): PowerEstimate {
   const effectiveFps = settings.ecoCoolMode
@@ -160,6 +169,7 @@ export function buildDaemonConfigJson(
     frame1StaticSync: false,
     power: {
       alwaysOnDefault: settings.continuousAlwaysOn,
+      pauseWhenGameRunning: settings.pauseWhileGaming,
       performanceBoost: settings.ecoCoolMode,
       boostFpsCap: 30,
       autoBatteryProfile: settings.lowBatteryCap,

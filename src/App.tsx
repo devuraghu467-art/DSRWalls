@@ -49,6 +49,7 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<FilterCategory>('All');
   const [hoveredCardId, setHoveredCardId] = useState<string | null>(null);
+  const [gameRunningPreview, setGameRunningPreview] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -227,6 +228,8 @@ export default function App() {
               wallpaper={activeWallpaper}
               settings={settings}
               effectiveFps={powerEstimate.effectiveFps}
+              gameRunningPreview={gameRunningPreview}
+              onToggleGamePreview={() => setGameRunningPreview((g) => !g)}
               onTogglePause={() =>
                 setSettings((s) => ({ ...s, paused: !s.paused }))
               }
@@ -263,6 +266,24 @@ export default function App() {
                   <span aria-hidden="true">·</span>
                   <button
                     type="button"
+                    aria-pressed={settings.pauseWhileGaming}
+                    onClick={() =>
+                      setSettings((s) => ({
+                        ...s,
+                        pauseWhileGaming: !s.pauseWhileGaming,
+                      }))
+                    }
+                    className={`rounded-lg border px-3 py-1.5 font-medium transition-colors whitespace-nowrap ${
+                      settings.pauseWhileGaming
+                        ? 'border-purple-400/60 bg-purple-600/35 text-purple-50'
+                        : 'border-purple-200/15 bg-[#150F29]/70 text-purple-200/70 hover:text-purple-50'
+                    }`}
+                  >
+                    {settings.pauseWhileGaming ? 'Stop on Game: On' : 'Stop on Game: Off'}
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={settings.ecoCoolMode}
                     onClick={() =>
                       setSettings((s) => ({ ...s, ecoCoolMode: !s.ecoCoolMode }))
                     }

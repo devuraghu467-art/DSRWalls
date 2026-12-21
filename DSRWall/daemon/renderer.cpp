@@ -543,7 +543,7 @@ bool WallpaperRenderer::RenderFrame(
 }
 
 void WallpaperRenderer::WaitForNextPacedTick(uint32_t targetFps) {
-    uint32_t fps = (targetFps == 0) ? GetPrimaryRefreshHz() : (std::clamp)(targetFps, 10u, 240u);
+    uint32_t fps = (targetFps == 0) ? GetPrimaryRefreshHz() : (std::clamp)(targetFps, 2u, 240u);
     double targetSec = 1.0 / static_cast<double>(fps);
 
     LARGE_INTEGER now{};
@@ -555,7 +555,7 @@ void WallpaperRenderer::WaitForNextPacedTick(uint32_t targetFps) {
         LARGE_INTEGER due{};
         due.QuadPart = -static_cast<LONGLONG>(remain * 10000000.0);
         SetWaitableTimer(m_highResTimer, &due, 0, nullptr, nullptr, FALSE);
-        WaitForSingleObject(m_highResTimer, 50);
+        WaitForSingleObject(m_highResTimer, 600);
     }
     QueryPerformanceCounter(&m_lastFrameQpc);
 }

@@ -73,10 +73,11 @@ void TrayAndHotkeyManager::UpdateHotkeys(const DSRConfig& cfg) {
     if (ParseHotkey(cfg.hotkeyStudio, mods, vk)) RegisterHotKey(m_hwnd, HK_STUDIO, mods, vk);
 }
 
-void TrayAndHotkeyManager::UpdateState(bool muted, bool boost, bool paused) {
+void TrayAndHotkeyManager::UpdateState(bool muted, bool boost, bool paused, bool pauseOnGame) {
     m_muted = muted;
     m_boost = boost;
     m_paused = paused;
+    m_pauseOnGame = pauseOnGame;
 }
 
 void TrayAndHotkeyManager::Shutdown() {
@@ -97,7 +98,8 @@ void TrayAndHotkeyManager::ShowContextMenu() {
     AppendMenuW(menu, MF_STRING, ID_OPEN_STUDIO, L"Open DSRWall Studio");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, ID_NEXT_WALLPAPER, L"Next Wallpaper");
-    AppendMenuW(menu, MF_STRING | (m_boost ? MF_CHECKED : 0), ID_TOGGLE_BOOST, L"Performance Boost Mode");
+    AppendMenuW(menu, MF_STRING | (m_boost ? MF_CHECKED : 0), ID_TOGGLE_BOOST, L"Eco Cool Mode (30 FPS)");
+    AppendMenuW(menu, MF_STRING | (m_pauseOnGame ? MF_CHECKED : 0), ID_TOGGLE_PAUSE_GAME, L"Stop Wallpaper While Gaming");
     AppendMenuW(menu, MF_STRING | (m_muted ? MF_CHECKED : 0), ID_TOGGLE_MUTE, L"Mute Wallpaper Audio");
     AppendMenuW(menu, MF_STRING | (m_paused ? MF_CHECKED : 0), ID_TOGGLE_PAUSE, L"Pause Playback");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
@@ -113,6 +115,7 @@ void TrayAndHotkeyManager::ShowContextMenu() {
     case ID_OPEN_STUDIO: if (m_cb.onOpenStudio) m_cb.onOpenStudio(); break;
     case ID_NEXT_WALLPAPER: if (m_cb.onNextWallpaper) m_cb.onNextWallpaper(); break;
     case ID_TOGGLE_BOOST: if (m_cb.onToggleBoost) m_cb.onToggleBoost(); break;
+    case ID_TOGGLE_PAUSE_GAME: if (m_cb.onTogglePauseOnGame) m_cb.onTogglePauseOnGame(); break;
     case ID_TOGGLE_MUTE: if (m_cb.onToggleMute) m_cb.onToggleMute(); break;
     case ID_TOGGLE_PAUSE: if (m_cb.onTogglePause) m_cb.onTogglePause(); break;
     case ID_QUIT: if (m_cb.onQuit) m_cb.onQuit(); break;

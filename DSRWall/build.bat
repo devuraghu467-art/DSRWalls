@@ -29,7 +29,7 @@ if %ERRORLEVEL% NEQ 0 (
 )
 
 if not exist build mkdir build
-cmake -S . -B build -A x64
+cmake -S . -B build -A x64 -DCMAKE_POLICY_VERSION_MINIMUM=3.5
 if %ERRORLEVEL% NEQ 0 (
     echo [ERROR] CMake configure failed.
     exit /b 1
@@ -48,8 +48,16 @@ if %ERRORLEVEL% NEQ 0 (
     exit /b 1
 )
 
+for %%F in (dist\DSRWall.exe) do set "EXE_BYTES=%%~zF"
+set /a "EXE_MB_INT=EXE_BYTES / 1048576"
+set /a "EXE_KB=EXE_BYTES / 1024"
 echo.
 echo [SUCCESS] Built single standalone executable:
-echo   - dist\DSRWall.exe
+echo   - dist\DSRWall.exe (!EXE_KB! KB / !EXE_BYTES! bytes)
+if !EXE_BYTES! GTR 10485760 (
+    echo [ERROR] DSRWall.exe exceeded the 10 MB size limit!
+    exit /b 1
+)
+echo [OK] Verified strictly under 10 MB download limit.
 echo.
 endlocal

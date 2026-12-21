@@ -31,6 +31,7 @@ struct TelemetrySnapshot {
     uint8_t onBattery = 0;
     uint32_t batteryPercent = 100;
     uint8_t paused = 0;
+    uint8_t gamePaused = 0;
     uint8_t muted = 1;
     uint8_t audioReactiveActive = 0;
     float currentAudioEnergy = 0.0f;

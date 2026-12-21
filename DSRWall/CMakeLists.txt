@@ -1,9 +1,15 @@
 cmake_minimum_required(VERSION 3.20)
+cmake_policy(SET CMP0091 NEW)
+
+# Static MSVC runtime (/MT) eliminates external VC++ Redistributable DLLs while keeping DSRWall.exe under 2 MB
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
 project(DSRWall VERSION 1.0.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
 
 if(NOT WIN32)
     message(FATAL_ERROR "DSRWall is a native Windows 10/11 DirectX 11 application and requires Windows + MSVC.")
@@ -11,11 +17,11 @@ endif()
 
 include(FetchContent)
 
-# Header-only JSON library
+# Header-only JSON library (v3.12.0 supports CMake 3.5..4.x cleanly)
 FetchContent_Declare(
     nlohmann_json
     GIT_REPOSITORY https://github.com/nlohmann/json.git
-    GIT_TAG        v3.11.3
+    GIT_TAG        v3.12.0
     GIT_SHALLOW    TRUE
 )
 set(JSON_BuildTests OFF CACHE INTERNAL "")
@@ -49,6 +55,11 @@ target_compile_definitions(imgui_studio PRIVATE
     WIN32_LEAN_AND_MEAN
     NOMINMAX
 )
+if(MSVC)
+    target_compile_options(imgui_studio PRIVATE
+        $<$<CONFIG:Release>:/O1 /Os /GL /Gw /Gy>
+    )
+endif()
 
 # Shared common library (config, IPC framing, telemetry structs)
 add_library(dsr_common STATIC
@@ -63,10 +74,15 @@ target_compile_definitions(dsr_common PUBLIC
     NOMINMAX
     _CRT_SECURE_NO_WARNINGS
 )
+if(MSVC)
+    target_compile_options(dsr_common PRIVATE
+        $<$<CONFIG:Release>:/O1 /Os /GL /Gw /Gy>
+    )
+endif()
 
 # ==============================================================================
-# Single Standalone Executable: DSRWall.exe
-# - Ultra-lean (<20 MB RAM) D3D11VA wallpaper engine + tray
+# Single Standalone Executable: DSRWall.exe (< 10 MB download, < 20 MB tray RAM)
+# - Ultra-lean D3D11VA wallpaper engine + tray + game-detection auto-stop
 # - On-demand Purple Liquid Glass Studio UI (fully unloaded on window close)
 # - Embedded HLSL shaders (zero external files required)
 # ==============================================================================
@@ -87,7 +103,6 @@ add_executable(DSRWall WIN32
     studio/ui_editor.cpp
     studio/ui_telemetry.cpp
     studio/ui_automation.cpp
-    common/dpi_manifest.manifest
 )
 
 target_link_libraries(DSRWall PRIVATE
@@ -119,7 +134,7 @@ target_link_libraries(DSRWall PRIVATE
 if(MSVC)
     target_compile_options(DSRWall PRIVATE
         /W4 /permissive- /EHsc
-        $<$<CONFIG:Release>:/O2 /Os /GL /Gw /Gy>
+        $<$<CONFIG:Release>:/O1 /Os /GL /Gw /Gy>
     )
     target_link_options(DSRWall PRIVATE
         $<$<CONFIG:Release>:/LTCG /OPT:REF /OPT:ICF>

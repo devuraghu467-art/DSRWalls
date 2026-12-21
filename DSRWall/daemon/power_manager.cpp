@@ -1,5 +1,6 @@
 #include "power_manager.hpp"
 #include <dwmapi.h>
+#include <shellapi.h>
 #include <algorithm>
 #include <cctype>
 #include <vector>
@@ -122,6 +123,72 @@ bool PowerManager::IsOccludedByActiveApp(const PowerSettings& ps) const {
     return ctx.foundOccluding;
 }
 
+bool PowerManager::IsGameRunning(const PowerSettings& ps) const {
+    // 1. Native Windows Shell notification query catches exclusive D3D/Vulkan/OpenGL fullscreen games
+    QUERY_USER_NOTIFICATION_STATE quns = QUNS_ACCEPTS_NOTIFICATIONS;
+    if (SUCCEEDED(SHQueryUserNotificationState(&quns))) {
+        if (quns == QUNS_RUNNING_D3D_FULL_SCREEN || quns == QUNS_BUSY) {
+            return true;
+        }
+    }
+
+    // 2. Borderless fullscreen game check on foreground window (zero heavy process enumeration)
+    HWND fg = GetForegroundWindow();
+    if (!fg || !IsWindowVisible(fg) || IsIconic(fg)) return false;
+
+    DWORD pid = 0;
+    GetWindowThreadProcessId(fg, &pid);
+    if (pid == 0 || pid == GetCurrentProcessId()) return false;
+
+    wchar_t cls[64]{};
+    GetClassNameW(fg, cls, 64);
+    if (wcscmp(cls, L"Progman") == 0 || wcscmp(cls, L"WorkerW") == 0 ||
+        wcscmp(cls, L"Shell_TrayWnd") == 0 || wcscmp(cls, L"DSRWallDesktopHostClass") == 0 ||
+        wcscmp(cls, L"DSRWallStudioWindowClass") == 0) {
+        return false;
+    }
+
+    if (IsProcessWhitelisted(fg, ps.occlusionWhitelist)) return false;
+
+    // Ignore common desktop shells/browsers/IDEs in borderless check unless truly exclusive D3D (handled above)
+    HANDLE hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (hProc) {
+        wchar_t path[MAX_PATH]{};
+        DWORD len = MAX_PATH;
+        bool skipNonGame = false;
+        if (QueryFullProcessImageNameW(hProc, 0, path, &len)) {
+            std::wstring wp(path, len);
+            size_t slash = wp.find_last_of(L"\\/");
+            std::wstring exeW = (slash != std::wstring::npos) ? wp.substr(slash + 1) : wp;
+            std::string exe = ToLowerAscii(WideToUtf8(exeW));
+            if (exe == "explorer.exe" || exe == "chrome.exe" || exe == "msedge.exe" ||
+                exe == "firefox.exe" || exe == "brave.exe" || exe == "code.exe" ||
+                exe == "devenv.exe" || exe == "vlc.exe" || exe == "mpc-hc64.exe") {
+                skipNonGame = true;
+            }
+        }
+        CloseHandle(hProc);
+        if (skipNonGame) return false;
+    }
+
+    HMONITOR mon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (!GetMonitorInfoW(mon, &mi)) return false;
+
+    RECT wr{};
+    GetWindowRect(fg, &wr);
+    bool coversMonitor = (wr.left <= mi.rcMonitor.left + 2 &&
+                          wr.top <= mi.rcMonitor.top + 2 &&
+                          wr.right >= mi.rcMonitor.right - 2 &&
+                          wr.bottom >= mi.rcMonitor.bottom - 2);
+    if (!coversMonitor) return false;
+
+    // Borderless fullscreen games omit standard WS_CAPTION window chrome
+    LONG style = GetWindowLongW(fg, GWL_STYLE);
+    return (style & WS_CAPTION) == 0;
+}
+
 EffectivePowerState PowerManager::Evaluate(const DSRConfig& cfg, float requestedRenderScale) {
     EffectivePowerState state;
     state.effectiveRenderScale = requestedRenderScale;
@@ -165,7 +232,7 @@ EffectivePowerState PowerManager::Evaluate(const DSRConfig& cfg, float requested
         state.shouldPause = true;
     }
 
-    // Always-On Default: NEVER pause on window focus/maximize unless explicitly opted-in
+    // Always-On Default: NEVER pause on regular windows unless opted-in
     if (!cfg.power.alwaysOnDefault && (cfg.power.pauseOnFullscreen || cfg.power.pauseOnMaximized)) {
         ULONGLONG now = GetTickCount64();
         if (now - m_lastOcclusionCheckTick >= 500) {
@@ -173,6 +240,19 @@ EffectivePowerState PowerManager::Evaluate(const DSRConfig& cfg, float requested
             m_lastOcclusionCheckTick = now;
         }
         if (m_cachedOccluded) {
+            state.shouldPause = true;
+        }
+    }
+
+    // Stop Wallpaper When Game Is Running toggle (works even with Always-On enabled)
+    if (cfg.power.pauseWhenGameRunning) {
+        ULONGLONG now = GetTickCount64();
+        if (now - m_lastGameCheckTick >= 750) {
+            m_cachedGameRunning = IsGameRunning(cfg.power);
+            m_lastGameCheckTick = now;
+        }
+        if (m_cachedGameRunning) {
+            state.gameRunning = true;
             state.shouldPause = true;
         }
     }

@@ -293,6 +293,12 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
         dsr::SaveConfig(cfg);
         syncStudioConfig = true;
     };
+    trayCb.onTogglePauseOnGame = [&]() {
+        std::lock_guard<std::mutex> lk(stateMutex);
+        cfg.power.pauseWhenGameRunning = !cfg.power.pauseWhenGameRunning;
+        dsr::SaveConfig(cfg);
+        syncStudioConfig = true;
+    };
     trayCb.onTogglePause = [&]() {
         std::lock_guard<std::mutex> lk(stateMutex);
         manualPause = !manualPause;
@@ -513,14 +519,14 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
             audioEngine.SetAudioReactiveEnabled(reactiveWanted);
             float audioEnergy = reactiveWanted ? audioEngine.GetBassEnergy() : 0.0f;
 
-            tray.UpdateState(cfg.audio.mutedByDefault, cfg.power.performanceBoost, effectivePause);
+            tray.UpdateState(cfg.audio.mutedByDefault, cfg.power.performanceBoost, effectivePause, cfg.power.pauseWhenGameRunning);
 
             if (!effectivePause && item) {
                 renderer.RenderFrame(cfg, item, decoders, pwr, audioEnergy, dtSec);
             }
 
             if (effectivePause) {
-                paceFps = 10;
+                paceFps = pwr.gameRunning ? 2 : 10;
             } else {
                 uint32_t userFps = item ? item->display.targetFps : 0;
                 uint32_t baseFps = (userFps == 0) ? renderer.GetPrimaryRefreshHz() : userFps;
@@ -534,6 +540,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
             latestTelemetry.onBattery = pwr.onBattery ? 1 : 0;
             latestTelemetry.batteryPercent = pwr.batteryPercent;
             latestTelemetry.paused = effectivePause ? 1 : 0;
+            latestTelemetry.gamePaused = pwr.gameRunning ? 1 : 0;
             latestTelemetry.muted = cfg.audio.mutedByDefault ? 1 : 0;
             latestTelemetry.audioReactiveActive = reactiveWanted ? 1 : 0;
             latestTelemetry.currentAudioEnergy = audioEnergy;

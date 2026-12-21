@@ -6,6 +6,7 @@ import {
   buildDaemonConfigJson,
   computeEffectivePower,
   filterWallpapers,
+  isWallpaperStopped,
   type WallpaperEntry,
 } from './wallpaperRules';
 
@@ -87,9 +88,21 @@ test('filterWallpapers matches title, kind, and category', () => {
   assert.equal(filterWallpapers(INITIAL_WALLPAPERS, 'sakura', 'Nature').length, 1);
 });
 
-test('buildDaemonConfigJson sets frame1StaticSync false for zero SSD churn', () => {
-  const parsed = JSON.parse(buildDaemonConfigJson(undefined, DEFAULT_SETTINGS));
-  assert.equal(parsed.frame1StaticSync, false);
-  assert.equal(parsed.power.alwaysOnDefault, true);
-  assert.equal(parsed.audio.mutedByDefault, true);
+test('isWallpaperStopped pauses only when pauseWhileGaming is enabled and a game is active', () => {
+  assert.equal(isWallpaperStopped({ ...DEFAULT_SETTINGS, pauseWhileGaming: false }, true), false);
+  assert.equal(isWallpaperStopped({ ...DEFAULT_SETTINGS, pauseWhileGaming: true }, false), false);
+  assert.equal(isWallpaperStopped({ ...DEFAULT_SETTINGS, pauseWhileGaming: true }, true), true);
+});
+
+test('buildDaemonConfigJson sets frame1StaticSync false and exports pauseWhenGameRunning', () => {
+  const parsedDefault = JSON.parse(buildDaemonConfigJson(undefined, DEFAULT_SETTINGS));
+  assert.equal(parsedDefault.frame1StaticSync, false);
+  assert.equal(parsedDefault.power.alwaysOnDefault, true);
+  assert.equal(parsedDefault.power.pauseWhenGameRunning, false);
+  assert.equal(parsedDefault.audio.mutedByDefault, true);
+
+  const parsedGame = JSON.parse(
+    buildDaemonConfigJson(undefined, { ...DEFAULT_SETTINGS, pauseWhileGaming: true })
+  );
+  assert.equal(parsedGame.power.pauseWhenGameRunning, true);
 });

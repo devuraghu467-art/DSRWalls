@@ -1,4 +1,4 @@
-import { BatteryCharging, Flame, HardDrive, Repeat } from 'lucide-react';
+import { BatteryCharging, Flame, Gamepad2, HardDrive, Repeat } from 'lucide-react';
 import {
   computeEffectivePower,
   type PlaybackSettings,
@@ -221,6 +221,29 @@ export function PlaybackPanel({ settings, onChange }: PlaybackPanelProps) {
                 type="checkbox"
                 checked={settings.lowBatteryCap}
                 onChange={() => toggle('lowBatteryCap')}
+                className="h-4 w-4 accent-purple-500"
+              />
+            </label>
+
+            <label className="flex cursor-pointer items-center justify-between gap-4 border-b border-purple-200/10 pb-4">
+              <div className="flex items-start gap-2.5">
+                <Gamepad2
+                  className="mt-0.5 h-4 w-4 text-purple-300 shrink-0"
+                  aria-hidden="true"
+                />
+                <div>
+                  <div className="text-sm font-medium text-purple-50">
+                    Stop Wallpaper When Game Is Running
+                  </div>
+                  <div className="text-xs text-purple-200/65">
+                    Stops video decode and GPU rendering automatically during fullscreen or borderless games
+                  </div>
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={settings.pauseWhileGaming}
+                onChange={() => toggle('pauseWhileGaming')}
                 className="h-4 w-4 accent-purple-500"
               />
             </label>

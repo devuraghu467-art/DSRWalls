@@ -336,7 +336,7 @@ void RenderLibraryTab(StudioState& st) {
             }
 
             if (srv) {
-                ImGui::Image(reinterpret_cast<ImTextureID>(static_cast<uintptr_t>(reinterpret_cast<uintptr_t>(srv))), thumbSize);
+                ImGui::Image(static_cast<ImTextureID>(reinterpret_cast<uintptr_t>(srv)), thumbSize);
             } else {
                 ImVec2 p = ImGui::GetCursorScreenPos();
                 ImGui::GetWindowDrawList()->AddRectFilled(p, ImVec2(p.x + thumbSize.x, p.y + thumbSize.y), IM_COL32(28, 18, 52, 220), 8.0f);

@@ -105,9 +105,10 @@ struct WallpaperItem {
 };
 
 struct PowerSettings {
-    bool alwaysOnDefault = true;    // True Always-On No-Pause default
-    bool pauseOnFullscreen = false; // Opt-in
-    bool pauseOnMaximized = false;  // Opt-in
+    bool alwaysOnDefault = true;      // True Always-On No-Pause default
+    bool pauseWhenGameRunning = false; // Stop wallpaper automatically while a game is running
+    bool pauseOnFullscreen = false;   // Opt-in
+    bool pauseOnMaximized = false;    // Opt-in
     std::vector<std::string> occlusionWhitelist = { "obs64.exe", "Discord.exe", "NVIDIA Overlay.exe" };
 
     bool performanceBoost = false;

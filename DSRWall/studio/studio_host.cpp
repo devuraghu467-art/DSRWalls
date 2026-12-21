@@ -232,10 +232,20 @@ void StudioHost::RenderFrame(const TelemetrySnapshot& telemetry) {
             alwaysOn ? theme::kEmerald : theme::kAmber);
         ImGui::SameLine();
 
-        theme::StatusPill("< 20 MB Tray Engine · Low Heat", theme::kEmerald);
+        if (telemetry.gamePaused) {
+            theme::StatusPill("Game Active: Stopped", theme::kAmber);
+        } else {
+            theme::StatusPill("< 20 MB Tray · Low Heat", theme::kEmerald);
+        }
         ImGui::SameLine();
 
-        ImGui::SetCursorPosX(ImGui::GetWindowWidth() - 250.0f);
+        ImGui::SetCursorPosX((std::max)(ImGui::GetCursorPosX() + 12.0f, ImGui::GetWindowWidth() - 418.0f));
+        bool stopOnGame = m_state->config.power.pauseWhenGameRunning;
+        if (theme::GlassButton(stopOnGame ? "Stop on Game: ON" : "Stop on Game: OFF", ImVec2(158, 30), stopOnGame)) {
+            m_state->config.power.pauseWhenGameRunning = !m_state->config.power.pauseWhenGameRunning;
+            m_state->ApplyAndSync();
+        }
+        ImGui::SameLine();
         bool boost = m_state->config.power.performanceBoost;
         if (theme::GlassButton(boost ? "Eco Cool: ON" : "Eco Cool Mode", ImVec2(150, 30), boost)) {
             m_state->config.power.performanceBoost = !m_state->config.power.performanceBoost;

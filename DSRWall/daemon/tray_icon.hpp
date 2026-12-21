@@ -1,5 +1,6 @@
 #pragma once
 #include <windows.h>
+#include <shellapi.h>
 #include <functional>
 #include <string>
 #include "../common/config.hpp"
@@ -13,13 +14,14 @@ public:
         std::function<void()> onNextWallpaper;
         std::function<void()> onToggleMute;
         std::function<void()> onToggleBoost;
+        std::function<void()> onTogglePauseOnGame;
         std::function<void()> onTogglePause;
         std::function<void()> onQuit;
     };
 
     bool Initialize(HINSTANCE hInst, const DSRConfig& cfg, const Callbacks& cb);
     void UpdateHotkeys(const DSRConfig& cfg);
-    void UpdateState(bool muted, bool boost, bool paused);
+    void UpdateState(bool muted, bool boost, bool paused, bool pauseOnGame);
     void Shutdown();
     HWND GetMessageHwnd() const { return m_hwnd; }
 
@@ -35,6 +37,7 @@ private:
     bool m_muted = true;
     bool m_boost = false;
     bool m_paused = false;
+    bool m_pauseOnGame = false;
 
     static constexpr UINT WM_TRAY_CALLBACK = WM_APP + 42;
     enum MenuId : UINT {
@@ -43,6 +46,7 @@ private:
         ID_TOGGLE_BOOST = 1003,
         ID_TOGGLE_MUTE = 1004,
         ID_TOGGLE_PAUSE = 1005,
+        ID_TOGGLE_PAUSE_GAME = 1006,
         ID_QUIT = 1099
     };
     enum HotkeyId : int {

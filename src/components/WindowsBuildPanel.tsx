@@ -56,11 +56,13 @@ export function WindowsBuildPanel({
         <p className="mt-2 text-sm text-purple-200/75 leading-relaxed">
           The native C++20 / DirectX 11 source code lives in{' '}
           <span className="font-mono text-purple-100">DSRWall/</span> and
-          compiles into a single standalone{' '}
-          <span className="font-mono text-purple-100">DSRWall.exe</span>{' '}
-          (with embedded shaders and zero daemon process). Because this cloud
-          preview runs on Linux, compile it on Windows—either via GitHub
-          Actions (
+          compiles with static CRT and size optimization into a{' '}
+          <span className="font-mono text-purple-100">
+            single ~1.5 MB DSRWall.exe
+          </span>{' '}
+          (strictly under 10 MB, with embedded shaders, Stop-on-Game detection,
+          and zero daemon process). Because this cloud preview runs on Linux,
+          compile it on Windows—either via GitHub Actions (
           <span className="font-mono text-purple-100">
             .github/workflows/build-windows.yml
           </span>

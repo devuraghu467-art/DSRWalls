@@ -246,6 +246,7 @@ bool LoadConfig(DSRConfig& cfg) {
         if (j.contains("power") && j["power"].is_object()) {
             const auto& p = j["power"];
             cfg.power.alwaysOnDefault = p.value("alwaysOnDefault", cfg.power.alwaysOnDefault);
+            cfg.power.pauseWhenGameRunning = p.value("pauseWhenGameRunning", cfg.power.pauseWhenGameRunning);
             cfg.power.pauseOnFullscreen = p.value("pauseOnFullscreen", cfg.power.pauseOnFullscreen);
             cfg.power.pauseOnMaximized = p.value("pauseOnMaximized", cfg.power.pauseOnMaximized);
             if (p.contains("occlusionWhitelist") && p["occlusionWhitelist"].is_array())
@@ -325,6 +326,7 @@ bool SaveConfig(const DSRConfig& cfg) {
 
     j["power"] = {
         {"alwaysOnDefault", cfg.power.alwaysOnDefault},
+        {"pauseWhenGameRunning", cfg.power.pauseWhenGameRunning},
         {"pauseOnFullscreen", cfg.power.pauseOnFullscreen},
         {"pauseOnMaximized", cfg.power.pauseOnMaximized},
         {"occlusionWhitelist", cfg.power.occlusionWhitelist},
