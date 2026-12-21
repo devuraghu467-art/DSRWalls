@@ -82,6 +82,7 @@ private:
 
     OverlayClock m_clock;
     std::vector<MonitorSurface> m_monitors;
+    HWND m_hostHwnd = nullptr;
     HANDLE m_highResTimer = nullptr;
     LARGE_INTEGER m_qpcFreq{};
     LARGE_INTEGER m_lastFrameQpc{};
@@ -91,6 +92,7 @@ private:
     uint64_t m_droppedFrames = 0;
     float m_smoothedFps = 60.0f;
     float m_lastFrameMs = 16.6f;
+    float m_shaderTimeSec = 0.0f;
     std::wstring m_lastSyncedPath;
 };
 

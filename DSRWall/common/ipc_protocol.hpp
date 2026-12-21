@@ -19,6 +19,7 @@ enum class IpcCommand : uint32_t {
     GetTelemetry = 9,
     TrimWorkingSet = 10,
     OpenStudio = 11,
+    TogglePauseOnGame = 12,
     QuitDaemon = 99
 };
 

@@ -13,6 +13,8 @@
 #include "../common/config.hpp"
 #include "../common/telemetry.hpp"
 
+#include "scene_previewer.hpp"
+
 namespace dsr {
 
 // Critically-damped spring / exponential dt-independent interpolator
@@ -43,14 +45,16 @@ struct StudioState {
     DSRConfig config;
     TelemetrySnapshot telemetry;
     ID3D11Device* d3dDevice = nullptr;
+    StudioScenePreviewer* previewer = nullptr;
     HWND hwnd = nullptr;
 
-    // Direct in-process callbacks into unified DSRWall engine
+    // IPC callbacks into background --engine process
     std::function<void(const DSRConfig&)> onApplyConfig;
     std::function<void()> onNextWallpaper;
     std::function<void()> onTrimMemory;
 
-    int activeTab = 0; // 0=Library, 1=Playback & Cooling, 2=Settings
+    int activeTab = 0; // 0=Wallpapers, 1=Playback & Cooling, 2=Telemetry & Settings
+    float totalTimeSec = 0.0f;
     SpringFloat navIndicatorY;
     SpringFloat tabFadeAlpha;
     std::array<float, 64> hoverAnim{};
@@ -81,11 +85,11 @@ struct StudioState {
 };
 
 namespace theme {
-inline constexpr ImU32 kObsidianBase     = IM_COL32(9, 6, 18, 235);
-inline constexpr ImU32 kObsidianDeep     = IM_COL32(17, 11, 32, 220);
-inline constexpr ImU32 kGlassCardBg      = IM_COL32(24, 16, 44, 152);
-inline constexpr ImU32 kGlassCardHover   = IM_COL32(34, 22, 62, 184);
-inline constexpr ImU32 kSpecularBorder   = IM_COL32(216, 180, 254, 58);
+inline constexpr ImU32 kObsidianBase     = IM_COL32(9, 6, 18, 240);
+inline constexpr ImU32 kObsidianDeep     = IM_COL32(21, 15, 41, 220);
+inline constexpr ImU32 kGlassCardBg      = IM_COL32(21, 15, 41, 185);
+inline constexpr ImU32 kGlassCardHover   = IM_COL32(32, 22, 62, 210);
+inline constexpr ImU32 kSpecularBorder   = IM_COL32(216, 180, 254, 48);
 inline constexpr ImU32 kPurplePrimary    = IM_COL32(147, 51, 234, 255);  // #9333EA
 inline constexpr ImU32 kPurpleBright     = IM_COL32(168, 85, 247, 255);  // #A855F7
 inline constexpr ImU32 kNeonOrchid       = IM_COL32(192, 132, 252, 255); // #C084FC
@@ -94,7 +98,7 @@ inline constexpr ImU32 kEmerald          = IM_COL32(16, 185, 129, 255);  // #10B
 inline constexpr ImU32 kAmber            = IM_COL32(245, 158, 11, 255);  // #F59E0B
 inline constexpr ImU32 kRose             = IM_COL32(244, 63, 94, 255);   // #F43F5E
 inline constexpr ImU32 kTextPrimary      = IM_COL32(245, 243, 255, 255);
-inline constexpr ImU32 kTextMuted        = IM_COL32(178, 166, 210, 215);
+inline constexpr ImU32 kTextMuted        = IM_COL32(186, 174, 218, 210);
 
 void ApplyImGuiPurpleGlassStyle();
 void DrawAmbientLiquidOrbs(ImDrawList* dl, ImVec2 origin, ImVec2 size, float timeSec);
@@ -105,7 +109,7 @@ void EndGlassCard();
 
 bool GlassToggle(const char* label, bool* v, const char* hint = nullptr);
 bool GlassButton(const char* label, ImVec2 size = ImVec2(0, 0), bool primary = false);
-void StatusPill(const char* text, ImU32 dotColor, ImU32 bgTint = IM_COL32(24, 16, 44, 190));
+void StatusPill(const char* text, ImU32 dotColor, ImU32 bgTint = IM_COL32(21, 15, 41, 200));
 void DrawSparkline(const char* label, const std::deque<float>& values, float minVal, float maxVal, ImU32 lineCol, ImVec2 size);
 } // namespace theme
 
@@ -118,5 +122,6 @@ void RenderTelemetryTab(StudioState& st);
 void RenderSettingsTab(StudioState& st);
 void FreeStudioThumbnails();
 void AddMediaFilesToLibrary(StudioState& st, const std::vector<std::wstring>& files);
+void OpenMediaFileDialog(StudioState& st);
 
 } // namespace dsr

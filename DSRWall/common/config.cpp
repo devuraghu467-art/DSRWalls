@@ -1,4 +1,5 @@
 #include "config.hpp"
+#include "builtin_catalog.hpp"
 #include <windows.h>
 #include <shlobj.h>
 #include <nlohmann/json.hpp>
@@ -192,7 +193,8 @@ static json WallpaperToJson(const WallpaperItem& w) {
         {"height", w.height},
         {"fps", w.fps},
         {"bitrateKbps", w.bitrateKbps},
-        {"codec", w.codec}
+        {"codec", w.codec},
+        {"builtinSceneIndex", w.builtinSceneIndex}
     };
 }
 
@@ -215,7 +217,36 @@ static void WallpaperFromJson(const json& j, WallpaperItem& w) {
     w.fps = j.value("fps", w.fps);
     w.bitrateKbps = j.value("bitrateKbps", w.bitrateKbps);
     w.codec = j.value("codec", w.codec);
+    w.builtinSceneIndex = j.value("builtinSceneIndex", w.builtinSceneIndex);
     if (w.id.empty() && !w.path.empty()) w.id = MakeWallpaperId(w.path);
+}
+
+void SeedBuiltinWallpapers(DSRConfig& cfg) {
+    for (const auto& s : kBuiltinScenes) {
+        bool exists = false;
+        for (const auto& existing : cfg.library) {
+            if (existing.id == s.id) {
+                exists = true;
+                break;
+            }
+        }
+        if (exists) continue;
+
+        WallpaperItem item;
+        item.id = s.id;
+        item.path = std::string("builtin://") + s.id;
+        item.title = s.title;
+        item.tags = { s.category, "4K" };
+        item.width = 3840;
+        item.height = 2160;
+        item.fps = 30;
+        item.codec = "GPU Shader";
+        item.builtinSceneIndex = s.sceneIndex;
+        cfg.library.push_back(std::move(item));
+    }
+    if (cfg.activeWallpaperId.empty() && !cfg.library.empty()) {
+        cfg.activeWallpaperId = cfg.library[0].id;
+    }
 }
 
 bool LoadConfig(DSRConfig& cfg) {
@@ -226,6 +257,7 @@ bool LoadConfig(DSRConfig& cfg) {
 
     std::ifstream ifs{ fs::path(path) };
     if (!ifs.is_open()) {
+        SeedBuiltinWallpapers(cfg);
         SaveConfig(cfg);
         return false;
     }
@@ -306,6 +338,14 @@ bool LoadConfig(DSRConfig& cfg) {
                 WallpaperFromJson(item, w);
                 cfg.library.push_back(std::move(w));
             }
+        }
+        bool hasBuiltins = false;
+        for (const auto& w : cfg.library) {
+            if (w.builtinSceneIndex >= 0) { hasBuiltins = true; break; }
+        }
+        if (!hasBuiltins) {
+            SeedBuiltinWallpapers(cfg);
+            SaveConfig(cfg);
         }
         return true;
     } catch (...) {

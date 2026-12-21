@@ -131,35 +131,76 @@ bool Win32DesktopHost::ReattachToDesktop() {
 
     m_isWin11_24H2 = DetectWin11_24H2OrNewer(progman);
 
-    if (m_isWin11_24H2) {
+    auto applyChildWindowStyle = [&](bool useLayered) {
+        LONG_PTR style = GetWindowLongPtrW(m_hwnd, GWL_STYLE);
+        style &= ~(WS_POPUP | WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU);
+        style |= WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN;
+        SetWindowLongPtrW(m_hwnd, GWL_STYLE, style);
+
         LONG_PTR ex = GetWindowLongPtrW(m_hwnd, GWL_EXSTYLE);
-        if ((ex & WS_EX_LAYERED) == 0) {
-            SetWindowLongPtrW(m_hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW);
+        ex |= (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT);
+        if (useLayered) {
+            ex |= WS_EX_LAYERED;
+        } else {
+            ex &= ~static_cast<LONG_PTR>(WS_EX_LAYERED);
+        }
+        SetWindowLongPtrW(m_hwnd, GWL_EXSTYLE, ex);
+        if (useLayered) {
             SetLayeredWindowAttributes(m_hwnd, 0, 255, LWA_ALPHA);
         }
+    };
 
+    auto mapOriginInParent = [&](HWND parentHwnd) -> POINT {
+        POINT pt{ m_virtualRect.left, m_virtualRect.top };
+        MapWindowPoints(nullptr, parentHwnd, &pt, 1);
+        return pt;
+    };
+
+    if (m_isWin11_24H2) {
+        applyChildWindowStyle(true);
         SetParent(m_hwnd, progman);
 
         HWND shellDefView = FindWindowExW(progman, nullptr, L"SHELLDLL_DefView", nullptr);
-        HWND insertAfter = shellDefView ? shellDefView : HWND_BOTTOM;
+        POINT pt = mapOriginInParent(progman);
 
-        // Child coordinates inside Progman start at (0,0) covering virtual screen
-        SetWindowPos(m_hwnd, insertAfter, 0, 0, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        // Place m_hwnd immediately behind desktop icons (SHELLDLL_DefView)
+        HWND insertAfter = shellDefView ? shellDefView : HWND_TOP;
+        SetWindowPos(m_hwnd, insertAfter, pt.x, pt.y, w, h,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED);
+
+        // Push Progman's child WorkerW wallpaper layer behind m_hwnd so Windows 11 24H2/25H2 reveals our live wallpaper
+        HWND childWorker = nullptr;
+        while ((childWorker = FindWindowExW(progman, childWorker, L"WorkerW", nullptr)) != nullptr) {
+            if (childWorker != m_hwnd && FindWindowExW(childWorker, nullptr, L"SHELLDLL_DefView", nullptr) == nullptr) {
+                SetWindowPos(childWorker, m_hwnd, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+        }
+        if (shellDefView) {
+            SetWindowPos(shellDefView, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+
         m_hostMode = "Win11 24H2+ Layered";
         return true;
     }
 
-    // Legacy Windows 10 / 11 23H2 WorkerW path
+    // Legacy Windows 10 / 11 23H2 WorkerW path (zero WS_EX_LAYERED overhead)
     HWND workerW = FindLegacyWorkerW(progman);
     if (workerW) {
+        applyChildWindowStyle(false);
         SetParent(m_hwnd, workerW);
-        SetWindowPos(m_hwnd, HWND_TOP, 0, 0, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        POINT pt = mapOriginInParent(workerW);
+        SetWindowPos(m_hwnd, HWND_TOP, pt.x, pt.y, w, h,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED);
         m_hostMode = "Win10/11 WorkerW";
         return true;
     }
 
+    applyChildWindowStyle(false);
     SetParent(m_hwnd, progman);
-    SetWindowPos(m_hwnd, HWND_BOTTOM, 0, 0, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    HWND shellDefView = FindWindowExW(progman, nullptr, L"SHELLDLL_DefView", nullptr);
+    POINT pt = mapOriginInParent(progman);
+    SetWindowPos(m_hwnd, shellDefView ? shellDefView : HWND_BOTTOM, pt.x, pt.y, w, h,
+        SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED);
     m_hostMode = "Progman Fallback";
     return true;
 }

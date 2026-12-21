@@ -63,16 +63,30 @@ private:
     bool OpenImageWIC(const std::wstring& path);
     bool ReadNextVideoSample(DecodedFrameView& outView);
     bool GetOrCreateNV12SRVs(ID3D11Texture2D* tex, UINT subIdx, DecodedFrameView& outView);
+    bool UploadCpuBuffer(IMFMediaBuffer* buf, DecodedFrameView& outView);
+    bool EnsureCpuUploadTextures(uint32_t w, uint32_t h);
     void InspectHardwareMFT();
 
     ID3D11Device* m_device = nullptr;
     UINT m_resetToken = 0;
+    bool m_mfStarted = false;
     Microsoft::WRL::ComPtr<IMFDXGIDeviceManager> m_dxgiManager;
     Microsoft::WRL::ComPtr<IMFSourceReader> m_reader;
     Microsoft::WRL::ComPtr<IMFSample> m_activeSample;
 
     // Minimal fixed-size SRV pool (max 6 D3D11VA surface slices) -> zero per-frame allocations
     std::vector<SrvCacheEntry> m_srvPool;
+
+    // Reusable dynamic textures for software MFT / CPU buffer fallback (when IMFDXGIBuffer is absent)
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> m_cpuTexY;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> m_cpuSrvY;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> m_cpuTexUV;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> m_cpuSrvUV;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> m_cpuTexRGBA;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> m_cpuSrvRGBA;
+    uint32_t m_cpuTexW = 0;
+    uint32_t m_cpuTexH = 0;
+    DecodedFrameView m_cachedView{};
 
     // Static / animated WIC image fallback (single GPU texture)
     Microsoft::WRL::ComPtr<ID3D11Texture2D> m_imageTex;

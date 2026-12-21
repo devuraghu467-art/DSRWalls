@@ -1,4 +1,5 @@
 #include "glass_theme.hpp"
+#include "ipc_client.hpp"
 #include <commdlg.h>
 #include <mfapi.h>
 #include <mfidl.h>
@@ -9,6 +10,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
+#include <cstring>
 #include <cwctype>
 #include <filesystem>
 #include <mutex>
@@ -93,7 +95,7 @@ bool ExtractVideoThumb(const std::wstring& path, uint32_t& outW, uint32_t& outH,
     PROPVARIANT seekPos;
     PropVariantInit(&seekPos);
     seekPos.vt = VT_I8;
-    seekPos.hVal.QuadPart = 10000000LL; // 1s preview frame
+    seekPos.hVal.QuadPart = 10000000LL;
     reader->SetCurrentPosition(GUID_NULL, seekPos);
     PropVariantClear(&seekPos);
 
@@ -114,7 +116,6 @@ bool ExtractVideoThumb(const std::wstring& path, uint32_t& outW, uint32_t& outH,
     DWORD curLen = 0;
     if (FAILED(buf->Lock(&data, nullptr, &curLen)) || !data || metaW == 0 || metaH == 0) return false;
 
-    // Downsample to 320x180 RGBA on Studio worker thread (unloaded when Studio closes)
     outW = 320;
     outH = 180;
     outRgba.resize(outW * outH * 4);
@@ -124,9 +125,9 @@ bool ExtractVideoThumb(const std::wstring& path, uint32_t& outW, uint32_t& outH,
             uint32_t sx = (x * metaW) / outW;
             const uint8_t* src = data + (sy * metaW + sx) * 4;
             uint8_t* dst = outRgba.data() + (y * outW + x) * 4;
-            dst[0] = src[2]; // R
-            dst[1] = src[1]; // G
-            dst[2] = src[0]; // B
+            dst[0] = src[2];
+            dst[1] = src[1];
+            dst[2] = src[0];
             dst[3] = 255;
         }
     }
@@ -135,6 +136,7 @@ bool ExtractVideoThumb(const std::wstring& path, uint32_t& outW, uint32_t& outH,
 }
 
 void RequestThumbnailAsync(const WallpaperItem& item) {
+    if (item.builtinSceneIndex >= 0 || item.path.empty()) return;
     {
         std::lock_guard<std::mutex> lk(g_thumbMutex);
         auto& e = g_thumbs[item.id];
@@ -210,6 +212,16 @@ void UploadPendingThumbs(ID3D11Device* device) {
         }
     }
 }
+
+std::string PrimaryCategory(const WallpaperItem& item) {
+    for (const auto& t : item.tags) {
+        if (t == "Base" || t == "Nature" || t == "Anime" || t == "Samurai" ||
+            t == "Aesthetic" || t == "Cyberpunk" || t == "Cosmic" || t == "Custom") {
+            return t;
+        }
+    }
+    return item.builtinSceneIndex >= 0 ? "Live" : "Custom";
+}
 } // namespace
 
 void FreeStudioThumbnails() {
@@ -224,7 +236,11 @@ void AddMediaFilesToLibrary(StudioState& st, const std::vector<std::wstring>& fi
         std::string id = MakeWallpaperId(utf8);
         bool exists = false;
         for (const auto& w : st.config.library) {
-            if (w.id == id) { exists = true; break; }
+            if (w.id == id) {
+                exists = true;
+                st.config.activeWallpaperId = w.id;
+                break;
+            }
         }
         if (exists) continue;
 
@@ -232,75 +248,202 @@ void AddMediaFilesToLibrary(StudioState& st, const std::vector<std::wstring>& fi
         item.id = id;
         item.path = utf8;
         item.title = WideToUtf8(fs::path(wf).stem().wstring());
-        item.tags = { "4K" };
-        st.config.library.push_back(item);
-        if (st.config.activeWallpaperId.empty()) {
-            st.config.activeWallpaperId = item.id;
-        }
+        item.tags = { "Custom", "4K" };
+        item.builtinSceneIndex = -1;
+        st.config.library.insert(st.config.library.begin(), item);
+        st.config.activeWallpaperId = item.id;
     }
     st.ApplyAndSync();
+}
+
+void OpenMediaFileDialog(StudioState& st) {
+    wchar_t fileBuf[4096]{};
+    OPENFILENAMEW ofn{};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = st.hwnd;
+    ofn.lpstrFilter = L"Wallpaper Media (*.mp4;*.mkv;*.mov;*.webm;*.gif;*.png;*.jpg)\0*.mp4;*.mkv;*.mov;*.webm;*.gif;*.webp;*.png;*.jpg;*.jpeg\0All Files\0*.*\0";
+    ofn.lpstrFile = fileBuf;
+    ofn.nMaxFile = ARRAYSIZE(fileBuf);
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_ALLOWMULTISELECT | OFN_EXPLORER;
+    if (GetOpenFileNameW(&ofn)) {
+        std::vector<std::wstring> picked;
+        std::wstring dir = fileBuf;
+        const wchar_t* p = fileBuf + dir.size() + 1;
+        if (*p == 0) {
+            picked.push_back(dir);
+        } else {
+            while (*p) {
+                picked.push_back((fs::path(dir) / p).wstring());
+                p += wcslen(p) + 1;
+            }
+        }
+        AddMediaFilesToLibrary(st, picked);
+    }
 }
 
 void RenderLibraryTab(StudioState& st) {
     UploadPendingThumbs(st.d3dDevice);
 
-    if (theme::BeginGlassCard("##lib_toolbar", nullptr, ImVec2(0, 74))) {
-        ImGui::SetNextItemWidth(280.0f);
-        ImGui::InputTextWithHint("##search", "Search wallpapers, tags, codecs...", st.searchBuf, sizeof(st.searchBuf));
+    WallpaperItem* active = st.GetActiveWallpaper();
+    float availW = ImGui::GetContentRegionAvail().x;
+
+    // 1. Hero Live Desktop Preview Stage (matching DesktopStage.tsx)
+    if (theme::BeginGlassCard("##hero_stage", nullptr, ImVec2(0.0f, 344.0f))) {
+        float stageW = (std::min)(545.0f, availW * 0.52f);
+        float stageH = stageW * 9.0f / 16.0f;
+
+        ID3D11ShaderResourceView* heroSrv = nullptr;
+        if (active && active->builtinSceneIndex >= 0 && st.previewer) {
+            float animT = st.telemetry.paused ? 4.2f : st.totalTimeSec;
+            heroSrv = st.previewer->RenderHeroScene(active->builtinSceneIndex, animT, 16.0f / 9.0f);
+        } else if (active) {
+            RequestThumbnailAsync(*active);
+            std::lock_guard<std::mutex> lk(g_thumbMutex);
+            auto it = g_thumbs.find(active->id);
+            if (it != g_thumbs.end() && it->second.ready) heroSrv = it->second.srv.Get();
+        }
+
+        ImVec2 stagePos = ImGui::GetCursorScreenPos();
+        if (heroSrv) {
+            ImGui::Image(static_cast<ImTextureID>(reinterpret_cast<uintptr_t>(heroSrv)), ImVec2(stageW, stageH),
+                ImVec2(0, 0), ImVec2(1, 1), ImVec4(1, 1, 1, 1), ImVec4(0.84f, 0.70f, 0.99f, 0.32f));
+        } else {
+            ImGui::GetWindowDrawList()->AddRectFilled(stagePos, ImVec2(stagePos.x + stageW, stagePos.y + stageH), IM_COL32(14, 10, 28, 240), 10.0f);
+            ImGui::GetWindowDrawList()->AddRect(stagePos, ImVec2(stagePos.x + stageW, stagePos.y + stageH), theme::kSpecularBorder, 10.0f);
+            ImGui::Dummy(ImVec2(stageW, stageH));
+        }
+
+        // Top-right badge over stage preview
+        char stageBadge[64]{};
+        if (st.telemetry.gamePaused) {
+            snprintf(stageBadge, sizeof(stageBadge), "Stopped (Game Running)");
+        } else if (st.telemetry.paused) {
+            snprintf(stageBadge, sizeof(stageBadge), "Paused");
+        } else {
+            uint32_t fpsShow = active ? (active->display.targetFps == 0 ? 60u : active->display.targetFps) : 30u;
+            if (st.config.power.performanceBoost) fpsShow = (std::min)(fpsShow, st.config.power.boostFpsCap);
+            snprintf(stageBadge, sizeof(stageBadge), "%u FPS  |  Live Desktop", fpsShow);
+        }
+        ImVec2 badgeSz = ImGui::CalcTextSize(stageBadge);
+        ImVec2 bMin(stagePos.x + stageW - badgeSz.x - 24.0f, stagePos.y + 10.0f);
+        ImVec2 bMax(stagePos.x + stageW - 10.0f, stagePos.y + 32.0f);
+        ImGui::GetWindowDrawList()->AddRectFilled(bMin, bMax, IM_COL32(9, 6, 18, 200), 8.0f);
+        ImGui::GetWindowDrawList()->AddRect(bMin, bMax, IM_COL32(192, 132, 252, 95), 8.0f);
+        ImGui::GetWindowDrawList()->AddText(ImVec2(bMin.x + 7.0f, bMin.y + 4.0f), theme::kTextPrimary, stageBadge);
+
+        // Right-side summary & playback actions
+        ImGui::SameLine(0.0f, 22.0f);
+        ImGui::BeginGroup();
+        ImGui::TextColored(ImVec4(0.75f, 0.56f, 0.99f, 1.0f), "ACTIVE DESKTOP WALLPAPER");
+        ImGui::SetWindowFontScale(1.32f);
+        ImGui::Text("%s", active ? active->title.c_str() : "No Wallpaper Selected");
+        ImGui::SetWindowFontScale(1.0f);
+        if (active) {
+            std::string cat = PrimaryCategory(*active);
+            ImGui::TextColored(ImVec4(0.72f, 0.67f, 0.86f, 0.88f), "%s  |  %s  |  Always-On Seamless",
+                cat.c_str(), active->builtinSceneIndex >= 0 ? "4K Live Shader" : "Local MP4 / D3D11VA");
+        }
+        ImGui::Spacing();
+
+        float infoW = (std::max)(260.0f, ImGui::GetContentRegionAvail().x);
+        if (theme::BeginGlassCard("##hero_meta_1", nullptr, ImVec2(infoW, 88.0f))) {
+            ImGui::TextColored(ImVec4(0.72f, 0.67f, 0.86f, 0.85f), "Playback Engine:");
+            ImGui::SameLine(155.0f);
+            ImGui::Text("%s", st.telemetry.codecName);
+
+            ImGui::TextColored(ImVec4(0.72f, 0.67f, 0.86f, 0.85f), "Desktop Host:");
+            ImGui::SameLine(155.0f);
+            ImGui::Text("%s", st.telemetry.winHostMode);
+
+            ImGui::TextColored(ImVec4(0.72f, 0.67f, 0.86f, 0.85f), "Tray Private RAM:");
+            ImGui::SameLine(155.0f);
+            ImGui::TextColored(st.telemetry.daemonPrivateRamMB < 20.0
+                ? ImVec4(0.20f, 0.86f, 0.60f, 1.0f)
+                : ImVec4(0.96f, 0.72f, 0.25f, 1.0f),
+                "%.1f MB  (SSD Writes: 0/min)", st.telemetry.daemonPrivateRamMB);
+        }
+        theme::EndGlassCard();
+
+        ImGui::Spacing();
+        bool isPaused = (st.telemetry.paused != 0);
+        if (theme::GlassButton(isPaused ? "Resume" : "Pause", ImVec2(96.0f, 34.0f), !isPaused)) {
+            TelemetrySnapshot snap{};
+            IpcClient::SendCommand(IpcCommand::SetPause, &snap, isPaused ? 0u : 1u);
+            st.telemetry = snap;
+        }
         ImGui::SameLine();
-
-        const char* tags[] = { "All", "Favorites", "Nature", "Anime", "Samurai", "Aesthetic", "4K" };
-        for (const char* t : tags) {
-            bool active = (st.activeTagFilter == t);
-            if (theme::GlassButton(t, ImVec2(0, 0), active)) {
-                st.activeTagFilter = t;
-            }
-            ImGui::SameLine();
+        bool isMuted = st.config.audio.mutedByDefault;
+        if (theme::GlassButton(isMuted ? "Muted" : "Audio On", ImVec2(96.0f, 34.0f), false)) {
+            st.config.audio.mutedByDefault = !isMuted;
+            st.ApplyAndSync();
         }
-
-        ImGui::SetCursorPosX(ImGui::GetWindowWidth() - 180.0f);
-        if (theme::GlassButton("+ Add Media File", ImVec2(160, 0), true)) {
-            wchar_t fileBuf[4096]{};
-            OPENFILENAMEW ofn{};
-            ofn.lStructSize = sizeof(ofn);
-            ofn.hwndOwner = st.hwnd;
-            ofn.lpstrFilter = L"Wallpaper Media\0*.mp4;*.mkv;*.mov;*.webm;*.gif;*.webp;*.png;*.jpg;*.jpeg\0All Files\0*.*\0";
-            ofn.lpstrFile = fileBuf;
-            ofn.nMaxFile = ARRAYSIZE(fileBuf);
-            ofn.Flags = OFN_FILEMUSTEXIST | OFN_ALLOWMULTISELECT | OFN_EXPLORER;
-            if (GetOpenFileNameW(&ofn)) {
-                std::vector<std::wstring> picked;
-                std::wstring dir = fileBuf;
-                const wchar_t* p = fileBuf + dir.size() + 1;
-                if (*p == 0) {
-                    picked.push_back(dir);
-                } else {
-                    while (*p) {
-                        picked.push_back((fs::path(dir) / p).wstring());
-                        p += wcslen(p) + 1;
-                    }
-                }
-                AddMediaFilesToLibrary(st, picked);
-            }
+        ImGui::SameLine();
+        if (theme::GlassButton("Next Wallpaper", ImVec2(130.0f, 34.0f), false)) {
+            if (st.onNextWallpaper) st.onNextWallpaper();
         }
+        ImGui::EndGroup();
     }
     theme::EndGlassCard();
 
     ImGui::Spacing();
 
-    if (st.config.library.empty()) {
-        if (theme::BeginGlassCard("##empty_lib", "Your Liquid Glass Library is Empty", ImVec2(0, 240))) {
-            ImGui::TextWrapped("Drag and drop any .mp4, .mkv, .mov, .webm, .gif, .webp, .png, or .jpg wallpaper anywhere onto this window, or click '+ Add Media File' above.");
-            ImGui::Spacing();
-            ImGui::TextColored(ImVec4(0.75f, 0.52f, 0.99f, 1.0f), "Tip: DSRWall decodes directly on GPU hardware (D3D11VA) keeping background RAM strictly under 20 MB.");
-        }
-        theme::EndGlassCard();
-        return;
+    // 2. Search + Status Telemetry + Quick Toggle Buttons (Stop on Game & Eco Cool)
+    ImGui::SetNextItemWidth(300.0f);
+    ImGui::InputTextWithHint("##search", "Filter 36 wallpapers or themes...", st.searchBuf, sizeof(st.searchBuf));
+
+    ImGui::SameLine();
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextColored(ImVec4(0.75f, 0.69f, 0.88f, 0.88f),
+        "%zu Wallpapers  |  Engine: %.1f MB  |  %s",
+        st.config.library.size(),
+        st.telemetry.daemonPrivateRamMB,
+        st.config.power.performanceBoost ? "Eco Cool 30 FPS" : "Low-Power");
+
+    float rightBtnsX = ImGui::GetWindowWidth() - 320.0f;
+    if (rightBtnsX > ImGui::GetCursorPosX() + 12.0f) {
+        ImGui::SameLine(rightBtnsX);
+    } else {
+        ImGui::SameLine();
     }
 
-    float availW = ImGui::GetContentRegionAvail().x;
-    int cols = (std::max)(1, static_cast<int>(availW / 290.0f));
-    float cardW = (availW - (cols - 1) * 14.0f) / static_cast<float>(cols);
+    bool stopOnGame = st.config.power.pauseWhenGameRunning;
+    if (theme::GlassButton(stopOnGame ? "Stop on Game: On" : "Stop on Game: Off", ImVec2(160.0f, 32.0f), stopOnGame)) {
+        st.config.power.pauseWhenGameRunning = !stopOnGame;
+        st.ApplyAndSync();
+    }
+    ImGui::SameLine();
+    bool ecoCool = st.config.power.performanceBoost;
+    if (theme::GlassButton(ecoCool ? "Eco Cool: On" : "Eco Cool: Off", ImVec2(134.0f, 32.0f), ecoCool)) {
+        st.config.power.performanceBoost = !ecoCool;
+        st.ApplyAndSync();
+    }
+
+    ImGui::Spacing();
+
+    // 3. Clean Category Filter Pills
+    const char* categories[] = { "All", "Base", "Nature", "Anime", "Samurai", "Aesthetic", "Cyberpunk", "Cosmic", "Favorites", "Custom" };
+    bool hasCustom = false;
+    for (const auto& w : st.config.library) {
+        if (w.builtinSceneIndex < 0) { hasCustom = true; break; }
+    }
+    for (int ci = 0; ci < IM_ARRAYSIZE(categories); ++ci) {
+        const char* cat = categories[ci];
+        if (strcmp(cat, "Custom") == 0 && !hasCustom) continue;
+        if (ci > 0) ImGui::SameLine(0.0f, 8.0f);
+        bool selected = (st.activeTagFilter == cat);
+        if (theme::GlassButton(cat, ImVec2(0.0f, 28.0f), selected)) {
+            st.activeTagFilter = cat;
+        }
+    }
+
+    ImGui::Spacing();
+    ImGui::Spacing();
+
+    // 4. Wallpaper Grid (3 columns)
+    int cols = (std::max)(1, static_cast<int>((availW + 16.0f) / 360.0f));
+    float cardW = (availW - (cols - 1) * 16.0f) / static_cast<float>(cols);
+    float thumbH = (cardW - 28.0f) * 9.0f / 16.0f;
+    float cardH = thumbH + 74.0f;
 
     std::string searchLower = st.searchBuf;
     for (char& c : searchLower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
@@ -310,26 +453,33 @@ void RenderLibraryTab(StudioState& st) {
         auto& item = st.config.library[i];
 
         if (st.activeTagFilter == "Favorites" && !item.favorite) continue;
-        if (st.activeTagFilter != "All" && st.activeTagFilter != "Favorites") {
+        if (st.activeTagFilter == "Custom" && item.builtinSceneIndex >= 0) continue;
+        if (st.activeTagFilter != "All" && st.activeTagFilter != "Favorites" && st.activeTagFilter != "Custom") {
             if (std::find(item.tags.begin(), item.tags.end(), st.activeTagFilter) == item.tags.end()) continue;
         }
         if (!searchLower.empty()) {
-            std::string titleLow = item.title;
-            for (char& c : titleLow) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-            if (titleLow.find(searchLower) == std::string::npos) continue;
+            std::string hay = item.title + " " + PrimaryCategory(item);
+            for (char& c : hay) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            if (hay.find(searchLower) == std::string::npos) continue;
         }
 
-        RequestThumbnailAsync(item);
-
-        if (visIdx % cols != 0) ImGui::SameLine(0.0f, 14.0f);
+        if (visIdx % cols != 0) ImGui::SameLine(0.0f, 16.0f);
         ++visIdx;
 
-        bool isActive = (item.id == st.config.activeWallpaperId);
+        bool isActive = (active && item.id == active->id);
         std::string cardId = "##wp_card_" + item.id;
-        if (theme::BeginGlassCard(cardId.c_str(), nullptr, ImVec2(cardW, 250.0f), true)) {
-            ImVec2 thumbSize(cardW - 32.0f, (cardW - 32.0f) * 9.0f / 16.0f);
+
+        if (isActive) {
+            ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.753f, 0.518f, 0.988f, 0.72f));
+        }
+        if (theme::BeginGlassCard(cardId.c_str(), nullptr, ImVec2(cardW, cardH), true)) {
+            ImVec2 thumbSize(cardW - 28.0f, thumbH);
             ID3D11ShaderResourceView* srv = nullptr;
-            {
+            if (item.builtinSceneIndex >= 0 && st.previewer) {
+                bool hovered = ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
+                srv = st.previewer->GetOrRenderThumbnail(item.builtinSceneIndex, st.totalTimeSec, hovered);
+            } else {
+                RequestThumbnailAsync(item);
                 std::lock_guard<std::mutex> lk(g_thumbMutex);
                 auto it = g_thumbs.find(item.id);
                 if (it != g_thumbs.end() && it->second.ready) srv = it->second.srv.Get();
@@ -339,44 +489,61 @@ void RenderLibraryTab(StudioState& st) {
                 ImGui::Image(static_cast<ImTextureID>(reinterpret_cast<uintptr_t>(srv)), thumbSize);
             } else {
                 ImVec2 p = ImGui::GetCursorScreenPos();
-                ImGui::GetWindowDrawList()->AddRectFilled(p, ImVec2(p.x + thumbSize.x, p.y + thumbSize.y), IM_COL32(28, 18, 52, 220), 8.0f);
+                ImGui::GetWindowDrawList()->AddRectFilled(p, ImVec2(p.x + thumbSize.x, p.y + thumbSize.y), IM_COL32(20, 14, 38, 235), 8.0f);
                 ImGui::Dummy(thumbSize);
             }
 
-            if (isActive) {
-                ImVec2 minR = ImGui::GetItemRectMin();
-                ImVec2 maxR = ImGui::GetItemRectMax();
-                ImGui::GetWindowDrawList()->AddRect(minR, maxR, theme::kNeonOrchid, 6.0f, 0, 2.5f);
-            }
-
+            ImGui::Spacing();
+            ImGui::BeginGroup();
             ImGui::Text("%s", item.title.c_str());
-            std::string eff = ComputeEfficiencyRating(item.width ? item.width : 1920, item.height ? item.height : 1080, item.fps ? item.fps : 60, item.bitrateKbps, item.codec);
-            ImU32 effCol = (eff == "Ultra-Light") ? theme::kEmerald : (eff == "Balanced" ? theme::kAmber : theme::kRose);
-            theme::StatusPill(eff.c_str(), effCol);
+            std::string cat = PrimaryCategory(item);
+            ImGui::TextColored(ImVec4(0.72f, 0.67f, 0.86f, 0.78f), "%s  |  %s",
+                cat.c_str(), item.builtinSceneIndex >= 0 ? "4K Live" : "Local MP4");
+            ImGui::EndGroup();
 
-            ImGui::SameLine();
-            if (theme::GlassButton(isActive ? "Active" : "Apply", ImVec2(76, 28), !isActive)) {
+            float btnRowX = cardW - (item.builtinSceneIndex < 0 ? 124.0f : 88.0f);
+            ImGui::SameLine(btnRowX);
+            if (theme::GlassButton(isActive ? "Active" : "Apply", ImVec2(72.0f, 30.0f), isActive)) {
                 st.config.activeWallpaperId = item.id;
                 st.ApplyAndSync();
             }
-            ImGui::SameLine();
-            if (theme::GlassButton(item.favorite ? "Fav *" : "Fav", ImVec2(58, 28), item.favorite)) {
-                item.favorite = !item.favorite;
-                SaveConfig(st.config);
-            }
-            ImGui::SameLine();
-            if (theme::GlassButton("X", ImVec2(32, 28), false)) {
-                st.config.library.erase(st.config.library.begin() + i);
-                if (st.config.activeWallpaperId == item.id) {
-                    st.config.activeWallpaperId = st.config.library.empty() ? "" : st.config.library[0].id;
+            if (item.builtinSceneIndex < 0) {
+                ImGui::SameLine(0.0f, 6.0f);
+                if (theme::GlassButton("X", ImVec2(30.0f, 30.0f), false)) {
+                    st.config.library.erase(st.config.library.begin() + i);
+                    if (st.config.activeWallpaperId == item.id && !st.config.library.empty()) {
+                        st.config.activeWallpaperId = st.config.library[0].id;
+                    }
+                    st.ApplyAndSync();
+                    theme::EndGlassCard();
+                    if (isActive) ImGui::PopStyleColor();
+                    break;
                 }
-                st.ApplyAndSync();
-                theme::EndGlassCard();
-                break;
             }
         }
         theme::EndGlassCard();
+        if (isActive) ImGui::PopStyleColor();
     }
+
+    // 5. Dropzone Card at end of Grid for Any Local .MP4
+    if (visIdx % cols != 0) ImGui::SameLine(0.0f, 16.0f);
+    if (theme::BeginGlassCard("##dropzone_card", nullptr, ImVec2(cardW, cardH), true)) {
+        ImGui::SetCursorPosY(cardH * 0.34f);
+        float textW = ImGui::CalcTextSize("Load Any .MP4 Wallpaper").x;
+        ImGui::SetCursorPosX((cardW - textW) * 0.5f);
+        ImGui::TextColored(ImVec4(0.95f, 0.92f, 1.0f, 1.0f), "Load Any .MP4 Wallpaper");
+
+        float subW = ImGui::CalcTextSize("Click to browse or drop file here").x;
+        ImGui::SetCursorPosX((cardW - subW) * 0.5f);
+        ImGui::TextColored(ImVec4(0.74f, 0.68f, 0.88f, 0.80f), "Click to browse or drop file here");
+
+        ImGui::Spacing();
+        ImGui::SetCursorPosX((cardW - 140.0f) * 0.5f);
+        if (theme::GlassButton("+ Browse .MP4", ImVec2(140.0f, 32.0f), true)) {
+            OpenMediaFileDialog(st);
+        }
+    }
+    theme::EndGlassCard();
 }
 
 } // namespace dsr

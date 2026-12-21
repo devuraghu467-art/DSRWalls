@@ -48,6 +48,7 @@ private:
     Microsoft::WRL::ComPtr<IDXGISwapChain> m_swapChain;
     Microsoft::WRL::ComPtr<ID3D11RenderTargetView> m_rtv;
 
+    std::unique_ptr<StudioScenePreviewer> m_previewer;
     std::unique_ptr<StudioState> m_state;
     float m_totalTime = 0.0f;
 };

@@ -25,8 +25,8 @@ Designed for **strictly under 20 MB background RAM**, **zero background SSD writ
 ## Key Features
 
 - **Single Portable App Under 10 MB (`DSRWall.exe`):**
-  - Compiled with static runtime (`/MT`) and size optimization (`/O1 /Os /GL /LTCG`) into **one standalone `DSRWall.exe`** (~1.5 MB uncompressed, strictly under 10 MB download) with embedded HLSL shaders and zero external DLLs or daemon processes.
-  - When you close the Studio window (`X`), **DSRWall** completely unloads the UI, ImGui, and UI GPU surfaces and trims its working set, staying in the system tray at **under 20 MB RAM** while playing continuously. Double-click the tray icon anytime to reopen the UI.
+  - Compiled with static runtime (`/MT`), build-time precompiled HLSL shaders (`fxc.exe`, zero `d3dcompiler_47.dll`), and size optimization (`/O1 /Os /GL /LTCG`) into **one standalone `DSRWall.exe`** (~1.5 MB uncompressed, strictly under 10 MB download) with zero external DLLs or separate `daemon.exe`.
+  - Uses self-spawning process isolation inside the same `DSRWall.exe`: when you close the Studio window (`X`), the UI process exits completely (`0 MB` ImGui/font/UI GPU overhead left behind) while the lean tray engine keeps playing continuously under **20 MB Private Working Set**. Double-click the tray icon anytime to reopen Studio.
 - **Stop Wallpaper When Game Is Running:**
   - One-click **Stop on Game** button in the top bar (and tray menu) automatically stops video decoding and rendering whenever an exclusive or borderless fullscreen game runs, and resumes smoothly when you exit the game.
 - **36 Built-In Wallpapers (Zero Steady Zoom-Only Clones):**

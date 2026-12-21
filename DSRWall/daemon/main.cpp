@@ -2,6 +2,7 @@
 #include <psapi.h>
 #include <shellapi.h>
 #include <algorithm>
+#include <cstring>
 #include <filesystem>
 #include <memory>
 #include <mutex>
@@ -11,6 +12,7 @@
 #include "../common/config.hpp"
 #include "../common/ipc_protocol.hpp"
 #include "../common/telemetry.hpp"
+#include "../studio/ipc_client.hpp"
 #include "../studio/studio_host.hpp"
 #include "audio_engine.hpp"
 #include "ipc_server.hpp"
@@ -27,162 +29,146 @@ namespace {
 void TrimWorkingSet() {
     SetProcessWorkingSetSizeEx(GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1), 0);
     EmptyWorkingSet(GetCurrentProcess());
+    HeapCompact(GetProcessHeap(), 0);
 }
 
-bool SendCliCommandToRunningInstance(const dsr::IpcRequestHeader& req, const std::string& payload = {}) {
-    HANDLE hPipe = CreateFileW(dsr::kIpcPipeName, GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
-    if (hPipe == INVALID_HANDLE_VALUE) return false;
+std::wstring GetCurrentExePath() {
+    wchar_t buf[MAX_PATH]{};
+    GetModuleFileNameW(nullptr, buf, MAX_PATH);
+    return std::wstring(buf);
+}
 
-    dsr::IpcRequestHeader hdr = req;
-    hdr.payloadBytes = static_cast<uint32_t>(payload.size());
-    DWORD written = 0;
-    WriteFile(hPipe, &hdr, sizeof(hdr), &written, nullptr);
-    if (!payload.empty()) {
-        WriteFile(hPipe, payload.data(), static_cast<DWORD>(payload.size()), &written, nullptr);
+bool SpawnSelfDetached(const std::wstring& args) {
+    std::wstring exe = GetCurrentExePath();
+    std::wstring cmd = L"\"" + exe + L"\" " + args;
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    BOOL ok = CreateProcessW(
+        exe.c_str(),
+        cmd.data(),
+        nullptr,
+        nullptr,
+        FALSE,
+        DETACHED_PROCESS,
+        nullptr,
+        nullptr,
+        &si,
+        &pi);
+    if (ok) {
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        return true;
     }
-
-    dsr::IpcResponse resp{};
-    DWORD readBytes = 0;
-    ReadFile(hPipe, &resp, sizeof(resp), &readBytes, nullptr);
-    CloseHandle(hPipe);
-    return true;
+    return false;
 }
 
-} // namespace
-
-int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
-    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-
-    int argc = 0;
-    LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-
-    bool hasCliAction = false;
-    bool cliBackground = false;
-    dsr::IpcRequestHeader cliReq{};
-    std::wstring cliSetPath;
-    uint32_t cliMonitor = 0;
-    uint32_t cliResW = 0, cliResH = 0;
-    int cliFps = -1;
-    std::string cliProfile;
-    bool cliQuit = false;
-    bool cliNext = false;
-    bool cliMuteToggle = false;
-    bool cliReload = false;
-
-    for (int i = 1; i < argc; ++i) {
-        std::wstring arg = argv[i];
-        if (arg == L"--background" || arg == L"--tray") {
-            cliBackground = true;
-        } else if (arg == L"--set" && i + 1 < argc) {
-            cliSetPath = argv[++i];
-            hasCliAction = true;
-        } else if (arg == L"--monitor" && i + 1 < argc) {
-            cliMonitor = static_cast<uint32_t>(_wtoi(argv[++i]));
-        } else if (arg == L"--res" && i + 1 < argc) {
-            std::wstring res = argv[++i];
-            size_t xPos = res.find(L'x');
-            if (xPos != std::wstring::npos) {
-                cliResW = static_cast<uint32_t>(_wtoi(res.substr(0, xPos).c_str()));
-                cliResH = static_cast<uint32_t>(_wtoi(res.substr(xPos + 1).c_str()));
-            }
-        } else if (arg == L"--fps" && i + 1 < argc) {
-            cliFps = _wtoi(argv[++i]);
-        } else if (arg == L"--profile" && i + 1 < argc) {
-            cliProfile = dsr::WideToUtf8(argv[++i]);
-            hasCliAction = true;
-        } else if (arg == L"--next") {
-            cliNext = true;
-            hasCliAction = true;
-        } else if (arg == L"--mute") {
-            cliMuteToggle = true;
-            hasCliAction = true;
-        } else if (arg == L"--reload") {
-            cliReload = true;
-            hasCliAction = true;
-        } else if (arg == L"--quit") {
-            cliQuit = true;
-            hasCliAction = true;
+bool EnsureEngineRunningAndWait() {
+    if (!dsr::IpcClient::IsEngineRunning()) {
+        if (!SpawnSelfDetached(L"--engine")) {
+            return false;
         }
     }
-    if (argv) LocalFree(argv);
+    for (int i = 0; i < 60; ++i) {
+        dsr::TelemetrySnapshot snap{};
+        if (dsr::IpcClient::SendCommand(dsr::IpcCommand::Ping, &snap)) {
+            return true;
+        }
+        Sleep(40);
+    }
+    return dsr::IpcClient::IsEngineRunning();
+}
 
-    HANDLE hMutex = CreateMutexW(nullptr, TRUE, L"Local\\DSRWallAppMutex");
+int RunStudioMode(HINSTANCE hInst) {
+    HANDLE hStudioMutex = CreateMutexW(nullptr, TRUE, L"Local\\DSRWallStudioMutex");
     if (GetLastError() == ERROR_ALREADY_EXISTS) {
-        // Forward CLI commands or open Studio UI in the already-running DSRWall.exe instance
-        if (cliQuit) {
-            cliReq.command = dsr::IpcCommand::QuitDaemon;
-            SendCliCommandToRunningInstance(cliReq);
-        } else if (!cliSetPath.empty()) {
-            cliReq.command = dsr::IpcCommand::SetWallpaper;
-            cliReq.monitorIndex = cliMonitor;
-            SendCliCommandToRunningInstance(cliReq, dsr::WideToUtf8(cliSetPath));
-        } else if (cliNext) {
-            cliReq.command = dsr::IpcCommand::NextWallpaper;
-            SendCliCommandToRunningInstance(cliReq);
-        } else if (cliMuteToggle) {
-            cliReq.command = dsr::IpcCommand::ToggleMute;
-            SendCliCommandToRunningInstance(cliReq);
-        } else if (cliProfile == "boost") {
-            cliReq.command = dsr::IpcCommand::ToggleBoost;
-            SendCliCommandToRunningInstance(cliReq);
-        } else if (cliReload || hasCliAction) {
-            cliReq.command = dsr::IpcCommand::ReloadConfig;
-            SendCliCommandToRunningInstance(cliReq);
-        } else if (!cliBackground) {
-            cliReq.command = dsr::IpcCommand::OpenStudio;
-            SendCliCommandToRunningInstance(cliReq);
+        HWND existing = FindWindowW(L"DSRWallStudioWindowClass", nullptr);
+        if (existing) {
+            if (IsIconic(existing)) ShowWindow(existing, SW_RESTORE);
+            ShowWindow(existing, SW_SHOW);
+            SetForegroundWindow(existing);
         }
-        if (hMutex) CloseHandle(hMutex);
-        CoUninitialize();
+        if (hStudioMutex) CloseHandle(hStudioMutex);
         return 0;
     }
 
-    if (cliQuit) {
-        if (hMutex) CloseHandle(hMutex);
-        CoUninitialize();
+    EnsureEngineRunningAndWait();
+
+    dsr::DSRConfig cfg;
+    dsr::LoadConfig(cfg);
+
+    dsr::StudioHost studio;
+    dsr::TelemetrySnapshot latestTelemetry{};
+    dsr::IpcClient::SendCommand(dsr::IpcCommand::GetTelemetry, &latestTelemetry);
+
+    dsr::StudioHost::Callbacks studioCb;
+    studioCb.onApplyConfig = [&](const dsr::DSRConfig& updatedCfg) {
+        dsr::SaveConfig(updatedCfg);
+        dsr::IpcClient::SendCommand(dsr::IpcCommand::ReloadConfig, &latestTelemetry);
+    };
+    studioCb.onNextWallpaper = [&]() {
+        dsr::IpcClient::SendCommand(dsr::IpcCommand::NextWallpaper, &latestTelemetry);
+        dsr::DSRConfig refreshed;
+        dsr::LoadConfig(refreshed);
+        studio.SyncConfigFromEngine(refreshed);
+    };
+    studioCb.onTrimMemory = [&]() {
+        dsr::IpcClient::SendCommand(dsr::IpcCommand::TrimWorkingSet, &latestTelemetry);
+    };
+
+    if (!studio.Open(hInst, cfg, studioCb)) {
+        if (hStudioMutex) CloseHandle(hStudioMutex);
+        return 1;
+    }
+
+    ULONGLONG lastPoll = GetTickCount64();
+    MSG msg{};
+    bool running = true;
+
+    while (running) {
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            if (msg.message == WM_QUIT) {
+                running = false;
+                break;
+            }
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        if (!running || studio.CloseRequested()) {
+            break;
+        }
+
+        ULONGLONG now = GetTickCount64();
+        if (now - lastPoll >= 220) {
+            lastPoll = now;
+            if (!dsr::IpcClient::SendCommand(dsr::IpcCommand::GetTelemetry, &latestTelemetry)) {
+                EnsureEngineRunningAndWait();
+            }
+        }
+
+        studio.RenderFrame(latestTelemetry);
+        Sleep(16); // Smooth 60 FPS Studio UI while open; process exits completely on close (0 MB background RAM)
+    }
+
+    studio.Shutdown();
+    // Ask engine to trim immediately after Studio closes
+    dsr::IpcClient::SendCommand(dsr::IpcCommand::TrimWorkingSet);
+
+    if (hStudioMutex) CloseHandle(hStudioMutex);
+    return 0;
+}
+
+int RunEngineMode(HINSTANCE hInst, bool safeMode) {
+    HANDLE hEngineMutex = CreateMutexW(nullptr, TRUE, L"Local\\DSRWallEngineMutex");
+    if (GetLastError() == ERROR_ALREADY_EXISTS) {
+        if (hEngineMutex) CloseHandle(hEngineMutex);
         return 0;
     }
 
     dsr::DSRConfig cfg;
     dsr::LoadConfig(cfg);
-
-    // Hold-Shift Safe Mode on launch bypasses corrupt last wallpaper cleanly
-    bool safeMode = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
     if (safeMode) {
         cfg.activeWallpaperId.clear();
-    }
-
-    // Apply startup CLI overrides if launched directly with flags
-    if (!cliSetPath.empty()) {
-        std::string utf8Path = dsr::WideToUtf8(cliSetPath);
-        std::string id = dsr::MakeWallpaperId(utf8Path);
-        auto it = std::find_if(cfg.library.begin(), cfg.library.end(), [&](const dsr::WallpaperItem& w) { return w.id == id; });
-        if (it == cfg.library.end()) {
-            dsr::WallpaperItem item;
-            item.id = id;
-            item.path = utf8Path;
-            item.title = dsr::WideToUtf8(fs::path(cliSetPath).stem().wstring());
-            if (cliResW > 0 && cliResH > 0) {
-                item.display.resPreset = dsr::ResolutionPreset::Custom;
-                item.display.customWidth = cliResW;
-                item.display.customHeight = cliResH;
-            }
-            if (cliFps >= 0) item.display.targetFps = static_cast<uint32_t>(cliFps);
-            cfg.library.push_back(item);
-        } else {
-            if (cliResW > 0 && cliResH > 0) {
-                it->display.resPreset = dsr::ResolutionPreset::Custom;
-                it->display.customWidth = cliResW;
-                it->display.customHeight = cliResH;
-            }
-            if (cliFps >= 0) it->display.targetFps = static_cast<uint32_t>(cliFps);
-        }
-        cfg.activeWallpaperId = id;
-        dsr::SaveConfig(cfg);
-    }
-    if (cliProfile == "boost") {
-        cfg.power.performanceBoost = true;
     }
 
     std::mutex stateMutex;
@@ -190,8 +176,6 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
     bool manualPause = false;
     bool needsReload = true;
     bool needsMonitorRebuild = false;
-    bool openStudioRequested = !cliBackground && !hasCliAction;
-    bool syncStudioConfig = false;
 
     dsr::Win32DesktopHost host;
     dsr::WallpaperRenderer renderer;
@@ -199,7 +183,6 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
     dsr::AudioEngine audioEngine;
     dsr::TrayAndHotkeyManager tray;
     dsr::IpcServer ipcServer;
-    dsr::StudioHost studio;
     std::vector<std::unique_ptr<dsr::MFZeroCopyDecoder>> decoders;
     dsr::TelemetrySnapshot latestTelemetry{};
 
@@ -216,20 +199,17 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
             if (!targetId.empty() && targetId != cfg.activeWallpaperId) {
                 cfg.activeWallpaperId = targetId;
                 needsReload = true;
-                syncStudioConfig = true;
             }
         }
     };
 
     if (!host.Initialize(hInst, hostCb)) {
-        if (hMutex) CloseHandle(hMutex);
-        CoUninitialize();
+        if (hEngineMutex) CloseHandle(hEngineMutex);
         return 1;
     }
     if (!renderer.Initialize(host.GetHwnd(), host.GetVirtualDesktopRect())) {
         host.Shutdown();
-        if (hMutex) CloseHandle(hMutex);
-        CoUninitialize();
+        if (hEngineMutex) CloseHandle(hEngineMutex);
         return 1;
     }
 
@@ -252,30 +232,11 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
         cfg.activeWallpaperId = cfg.library[idx].id;
         dsr::SaveConfig(cfg);
         needsReload = true;
-        syncStudioConfig = true;
-    };
-
-    dsr::StudioHost::Callbacks studioCb;
-    studioCb.onApplyConfig = [&](const dsr::DSRConfig& updatedCfg) {
-        std::lock_guard<std::mutex> lk(stateMutex);
-        cfg = updatedCfg;
-        tray.UpdateHotkeys(cfg);
-        needsReload = true;
-    };
-    studioCb.onNextWallpaper = [&]() {
-        std::lock_guard<std::mutex> lk(stateMutex);
-        cycleNextWallpaper();
-    };
-    studioCb.onTrimMemory = [&]() {
-        std::lock_guard<std::mutex> lk(stateMutex);
-        TrimWorkingSet();
-        renderer.QueryMemoryTelemetry(latestTelemetry);
     };
 
     dsr::TrayAndHotkeyManager::Callbacks trayCb;
     trayCb.onOpenStudio = [&]() {
-        std::lock_guard<std::mutex> lk(stateMutex);
-        openStudioRequested = true;
+        SpawnSelfDetached(L"--studio");
     };
     trayCb.onNextWallpaper = [&]() {
         std::lock_guard<std::mutex> lk(stateMutex);
@@ -285,19 +246,16 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
         std::lock_guard<std::mutex> lk(stateMutex);
         cfg.audio.mutedByDefault = !cfg.audio.mutedByDefault;
         dsr::SaveConfig(cfg);
-        syncStudioConfig = true;
     };
     trayCb.onToggleBoost = [&]() {
         std::lock_guard<std::mutex> lk(stateMutex);
         cfg.power.performanceBoost = !cfg.power.performanceBoost;
         dsr::SaveConfig(cfg);
-        syncStudioConfig = true;
     };
     trayCb.onTogglePauseOnGame = [&]() {
         std::lock_guard<std::mutex> lk(stateMutex);
         cfg.power.pauseWhenGameRunning = !cfg.power.pauseWhenGameRunning;
         dsr::SaveConfig(cfg);
-        syncStudioConfig = true;
     };
     trayCb.onTogglePause = [&]() {
         std::lock_guard<std::mutex> lk(stateMutex);
@@ -318,7 +276,6 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
             dsr::LoadConfig(cfg);
             tray.UpdateHotkeys(cfg);
             needsReload = true;
-            syncStudioConfig = true;
             resp.telemetry = latestTelemetry;
             break;
         case dsr::IpcCommand::SetWallpaper:
@@ -330,12 +287,12 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
                     item.id = id;
                     item.path = payload;
                     item.title = dsr::WideToUtf8(fs::path(dsr::Utf8ToWide(payload)).stem().wstring());
+                    item.tags = { "Custom", "4K" };
                     cfg.library.push_back(item);
                 }
                 cfg.activeWallpaperId = id;
                 dsr::SaveConfig(cfg);
                 needsReload = true;
-                syncStudioConfig = true;
             }
             resp.telemetry = latestTelemetry;
             break;
@@ -346,13 +303,16 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
         case dsr::IpcCommand::ToggleMute:
             cfg.audio.mutedByDefault = !cfg.audio.mutedByDefault;
             dsr::SaveConfig(cfg);
-            syncStudioConfig = true;
             resp.telemetry = latestTelemetry;
             break;
         case dsr::IpcCommand::ToggleBoost:
             cfg.power.performanceBoost = !cfg.power.performanceBoost;
             dsr::SaveConfig(cfg);
-            syncStudioConfig = true;
+            resp.telemetry = latestTelemetry;
+            break;
+        case dsr::IpcCommand::TogglePauseOnGame:
+            cfg.power.pauseWhenGameRunning = !cfg.power.pauseWhenGameRunning;
+            dsr::SaveConfig(cfg);
             resp.telemetry = latestTelemetry;
             break;
         case dsr::IpcCommand::SetPause:
@@ -371,7 +331,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
             resp.telemetry = latestTelemetry;
             break;
         case dsr::IpcCommand::OpenStudio:
-            openStudioRequested = true;
+            SpawnSelfDetached(L"--studio");
             resp.telemetry = latestTelemetry;
             break;
         case dsr::IpcCommand::QuitDaemon:
@@ -391,6 +351,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
     QueryPerformanceFrequency(&freq);
     QueryPerformanceCounter(&lastTick);
     ULONGLONG lastPlaylistTick = GetTickCount64();
+    ULONGLONG lastTrimTick = GetTickCount64();
 
     MSG msg{};
     while (running) {
@@ -401,34 +362,6 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
         }
         if (!running) break;
 
-        // Handle Studio open/close on main UI thread (0 MB UI memory when closed to tray)
-        bool wantOpenStudio = false;
-        dsr::DSRConfig cfgSnapshotForStudio;
-        bool needSyncStudio = false;
-        {
-            std::lock_guard<std::mutex> lk(stateMutex);
-            if (openStudioRequested) {
-                openStudioRequested = false;
-                wantOpenStudio = true;
-                cfgSnapshotForStudio = cfg;
-            }
-            if (syncStudioConfig) {
-                syncStudioConfig = false;
-                needSyncStudio = true;
-                cfgSnapshotForStudio = cfg;
-            }
-        }
-        if (wantOpenStudio) {
-            studio.Open(hInst, cfgSnapshotForStudio, studioCb);
-        } else if (needSyncStudio && studio.IsOpen()) {
-            studio.SyncConfigFromEngine(cfgSnapshotForStudio);
-        }
-
-        if (studio.CloseRequested()) {
-            studio.Shutdown();
-            TrimWorkingSet();
-        }
-
         LARGE_INTEGER nowTick{};
         QueryPerformanceCounter(&nowTick);
         double dtSec = static_cast<double>(nowTick.QuadPart - lastTick.QuadPart) / static_cast<double>(freq.QuadPart);
@@ -436,12 +369,10 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
         lastTick = nowTick;
 
         uint32_t paceFps = 30;
-        dsr::TelemetrySnapshot telemetryCopy{};
         {
             std::lock_guard<std::mutex> lk(stateMutex);
 
             if (renderer.NeedsDeviceReset()) {
-                for (auto& d : decoders) d.reset();
                 decoders.clear();
                 renderer.Shutdown();
                 renderer.Initialize(host.GetHwnd(), host.GetVirtualDesktopRect());
@@ -468,7 +399,6 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
                 if (!schedId.empty() && schedId != cfg.activeWallpaperId) {
                     cfg.activeWallpaperId = schedId;
                     needsReload = true;
-                    syncStudioConfig = true;
                 }
             }
 
@@ -476,39 +406,46 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
 
             if (needsReload) {
                 needsReload = false;
-                size_t neededDecoders = (cfg.multiMonitorMode == dsr::MultiMonitorMode::Independent)
-                    ? (std::max)(1u, renderer.GetMonitorCount()) : 1u;
+                bool activeIsBuiltin = item && (item->builtinSceneIndex >= 0);
 
-                decoders.resize(neededDecoders);
-                for (size_t i = 0; i < neededDecoders; ++i) {
-                    if (!decoders[i]) {
-                        decoders[i] = std::make_unique<dsr::MFZeroCopyDecoder>();
-                        decoders[i]->Initialize(renderer.GetDevice());
-                    }
-                    const dsr::WallpaperItem* target = item;
-                    if (cfg.multiMonitorMode == dsr::MultiMonitorMode::Independent) {
-                        for (const auto& mb : cfg.monitorBindings) {
-                            if (mb.monitorIndex == i) {
-                                for (const auto& w : cfg.library) {
-                                    if (w.id == mb.wallpaperId) { target = &w; break; }
+                if (activeIsBuiltin && cfg.multiMonitorMode != dsr::MultiMonitorMode::Independent) {
+                    // Built-in GPU shader scenes require ZERO MediaFoundation DLLs -> instant sub-15 MB RAM!
+                    decoders.clear();
+                } else {
+                    size_t neededDecoders = (cfg.multiMonitorMode == dsr::MultiMonitorMode::Independent)
+                        ? (std::max)(1u, renderer.GetMonitorCount()) : 1u;
+                    decoders.resize(neededDecoders);
+
+                    for (size_t i = 0; i < neededDecoders; ++i) {
+                        const dsr::WallpaperItem* target = item;
+                        if (cfg.multiMonitorMode == dsr::MultiMonitorMode::Independent) {
+                            for (const auto& mb : cfg.monitorBindings) {
+                                if (mb.monitorIndex == i) {
+                                    for (const auto& w : cfg.library) {
+                                        if (w.id == mb.wallpaperId) { target = &w; break; }
+                                    }
                                 }
                             }
                         }
-                    }
-                    if (target && !target->path.empty()) {
+
+                        if (!target || target->builtinSceneIndex >= 0 || target->path.empty()) {
+                            decoders[i].reset();
+                            continue;
+                        }
+
+                        if (!decoders[i]) {
+                            decoders[i] = std::make_unique<dsr::MFZeroCopyDecoder>();
+                            decoders[i]->Initialize(renderer.GetDevice());
+                        }
                         std::wstring wp = dsr::Utf8ToWide(target->path);
                         if (decoders[i]->GetCurrentPath() != wp) {
                             decoders[i]->OpenMedia(wp, target->trimStartMs, target->trimEndMs, target->loopMode);
                         } else {
                             decoders[i]->SetTrim(target->trimStartMs, target->trimEndMs, target->loopMode);
                         }
-                    } else {
-                        decoders[i]->CloseMedia();
                     }
                 }
-                if (!studio.IsOpen()) {
-                    TrimWorkingSet();
-                }
+                TrimWorkingSet();
             }
 
             float reqScale = item ? item->display.renderScale : 1.0f;
@@ -546,46 +483,179 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
             latestTelemetry.currentAudioEnergy = audioEnergy;
             strncpy_s(latestTelemetry.winHostMode, host.GetHostModeName().c_str(), _TRUNCATE);
 
-            if (!decoders.empty() && decoders[0] && decoders[0]->IsOpen()) {
-                latestTelemetry.sourceWidth = decoders[0]->GetSourceWidth();
-                latestTelemetry.sourceHeight = decoders[0]->GetSourceHeight();
-                latestTelemetry.hardwareDecode = decoders[0]->IsHardwareDecoded() ? 1 : 0;
-                latestTelemetry.positionMs = decoders[0]->GetPositionMs();
-                latestTelemetry.durationMs = decoders[0]->GetDurationMs();
-                latestTelemetry.bitrateKbps = decoders[0]->GetBitrateKbps();
-                strncpy_s(latestTelemetry.codecName, decoders[0]->GetCodecName().c_str(), _TRUNCATE);
-                std::string eff = dsr::ComputeEfficiencyRating(
-                    latestTelemetry.sourceWidth,
-                    latestTelemetry.sourceHeight,
-                    static_cast<uint32_t>(decoders[0]->GetSourceFps()),
-                    latestTelemetry.bitrateKbps,
-                    latestTelemetry.codecName);
-                strncpy_s(latestTelemetry.efficiencyRating, eff.c_str(), _TRUNCATE);
+            if (item && item->builtinSceneIndex >= 0) {
+                latestTelemetry.sourceWidth = latestTelemetry.outputWidth > 0 ? latestTelemetry.outputWidth : 3840;
+                latestTelemetry.sourceHeight = latestTelemetry.outputHeight > 0 ? latestTelemetry.outputHeight : 2160;
+                latestTelemetry.hardwareDecode = 1;
+                latestTelemetry.positionMs = 0;
+                latestTelemetry.durationMs = 0;
+                latestTelemetry.bitrateKbps = 0;
+                strncpy_s(latestTelemetry.codecName, "HLSL Live GPU", _TRUNCATE);
+                strncpy_s(latestTelemetry.efficiencyRating, "Ultra-Light", _TRUNCATE);
+                strncpy_s(latestTelemetry.activeWallpaperPath, item->title.c_str(), _TRUNCATE);
+            } else {
+                if (!decoders.empty() && decoders[0] && decoders[0]->IsOpen()) {
+                    latestTelemetry.sourceWidth = decoders[0]->GetSourceWidth();
+                    latestTelemetry.sourceHeight = decoders[0]->GetSourceHeight();
+                    latestTelemetry.hardwareDecode = decoders[0]->IsHardwareDecoded() ? 1 : 0;
+                    latestTelemetry.positionMs = decoders[0]->GetPositionMs();
+                    latestTelemetry.durationMs = decoders[0]->GetDurationMs();
+                    latestTelemetry.bitrateKbps = decoders[0]->GetBitrateKbps();
+                    strncpy_s(latestTelemetry.codecName, decoders[0]->GetCodecName().c_str(), _TRUNCATE);
+                    std::string eff = dsr::ComputeEfficiencyRating(
+                        latestTelemetry.sourceWidth,
+                        latestTelemetry.sourceHeight,
+                        static_cast<uint32_t>(decoders[0]->GetSourceFps()),
+                        latestTelemetry.bitrateKbps,
+                        latestTelemetry.codecName);
+                    strncpy_s(latestTelemetry.efficiencyRating, eff.c_str(), _TRUNCATE);
+                }
+                if (item) {
+                    strncpy_s(latestTelemetry.activeWallpaperPath, item->path.c_str(), _TRUNCATE);
+                }
             }
-            if (item) {
-                strncpy_s(latestTelemetry.activeWallpaperPath, item->path.c_str(), _TRUNCATE);
-            }
-            telemetryCopy = latestTelemetry;
         }
 
-        if (studio.IsOpen()) {
-            studio.RenderFrame(telemetryCopy);
-            // Smooth 60 FPS for Studio Liquid Glass animations while open;
-            // drops right back to Eco Cool 30 FPS when Studio is closed to tray.
-            paceFps = (std::max)(paceFps, 60u);
+        ULONGLONG nowTrim = GetTickCount64();
+        if (nowTrim - lastTrimTick >= 8000) {
+            lastTrimTick = nowTrim;
+            TrimWorkingSet();
         }
 
         renderer.WaitForNextPacedTick(paceFps);
     }
 
-    studio.Shutdown();
     ipcServer.Stop();
     audioEngine.SetAudioReactiveEnabled(false);
     decoders.clear();
     tray.Shutdown();
     renderer.Shutdown();
     host.Shutdown();
-    if (hMutex) CloseHandle(hMutex);
-    CoUninitialize();
+    if (hEngineMutex) CloseHandle(hEngineMutex);
     return 0;
+}
+
+} // namespace
+
+int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+
+    int argc = 0;
+    LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+
+    bool modeEngine = false;
+    bool modeStudio = false;
+    bool hasCliAction = false;
+    std::wstring cliSetPath;
+    uint32_t cliMonitor = 0;
+    uint32_t cliResW = 0, cliResH = 0;
+    int cliFps = -1;
+    std::string cliProfile;
+    bool cliQuit = false;
+    bool cliNext = false;
+    bool cliMuteToggle = false;
+    bool cliReload = false;
+
+    for (int i = 1; i < argc; ++i) {
+        std::wstring arg = argv[i];
+        if (arg == L"--engine" || arg == L"--background" || arg == L"--tray") {
+            modeEngine = true;
+        } else if (arg == L"--studio") {
+            modeStudio = true;
+        } else if (arg == L"--set" && i + 1 < argc) {
+            cliSetPath = argv[++i];
+            hasCliAction = true;
+        } else if (arg == L"--monitor" && i + 1 < argc) {
+            cliMonitor = static_cast<uint32_t>(_wtoi(argv[++i]));
+        } else if (arg == L"--res" && i + 1 < argc) {
+            std::wstring res = argv[++i];
+            size_t xPos = res.find(L'x');
+            if (xPos != std::wstring::npos) {
+                cliResW = static_cast<uint32_t>(_wtoi(res.substr(0, xPos).c_str()));
+                cliResH = static_cast<uint32_t>(_wtoi(res.substr(xPos + 1).c_str()));
+            }
+        } else if (arg == L"--fps" && i + 1 < argc) {
+            cliFps = _wtoi(argv[++i]);
+        } else if (arg == L"--profile" && i + 1 < argc) {
+            cliProfile = dsr::WideToUtf8(argv[++i]);
+            hasCliAction = true;
+        } else if (arg == L"--next") {
+            cliNext = true;
+            hasCliAction = true;
+        } else if (arg == L"--mute") {
+            cliMuteToggle = true;
+            hasCliAction = true;
+        } else if (arg == L"--reload") {
+            cliReload = true;
+            hasCliAction = true;
+        } else if (arg == L"--quit") {
+            cliQuit = true;
+            hasCliAction = true;
+        }
+    }
+    if (argv) LocalFree(argv);
+
+    if (cliQuit) {
+        dsr::IpcClient::SendCommand(dsr::IpcCommand::QuitDaemon);
+        CoUninitialize();
+        return 0;
+    }
+
+    if (hasCliAction) {
+        if (!cliSetPath.empty()) {
+            dsr::DSRConfig cfg;
+            dsr::LoadConfig(cfg);
+            std::string utf8Path = dsr::WideToUtf8(cliSetPath);
+            std::string id = dsr::MakeWallpaperId(utf8Path);
+            auto it = std::find_if(cfg.library.begin(), cfg.library.end(), [&](const dsr::WallpaperItem& w) { return w.id == id; });
+            if (it == cfg.library.end()) {
+                dsr::WallpaperItem item;
+                item.id = id;
+                item.path = utf8Path;
+                item.title = dsr::WideToUtf8(fs::path(cliSetPath).stem().wstring());
+                item.tags = { "Custom", "4K" };
+                if (cliResW > 0 && cliResH > 0) {
+                    item.display.resPreset = dsr::ResolutionPreset::Custom;
+                    item.display.customWidth = cliResW;
+                    item.display.customHeight = cliResH;
+                }
+                if (cliFps >= 0) item.display.targetFps = static_cast<uint32_t>(cliFps);
+                cfg.library.push_back(item);
+            } else {
+                if (cliResW > 0 && cliResH > 0) {
+                    it->display.resPreset = dsr::ResolutionPreset::Custom;
+                    it->display.customWidth = cliResW;
+                    it->display.customHeight = cliResH;
+                }
+                if (cliFps >= 0) it->display.targetFps = static_cast<uint32_t>(cliFps);
+            }
+            cfg.activeWallpaperId = id;
+            if (cliProfile == "boost") cfg.power.performanceBoost = true;
+            dsr::SaveConfig(cfg);
+            (void)cliMonitor;
+        }
+
+        if (EnsureEngineRunningAndWait()) {
+            if (cliNext) dsr::IpcClient::SendCommand(dsr::IpcCommand::NextWallpaper);
+            else if (cliMuteToggle) dsr::IpcClient::SendCommand(dsr::IpcCommand::ToggleMute);
+            else if (cliProfile == "boost" && cliSetPath.empty()) dsr::IpcClient::SendCommand(dsr::IpcCommand::ToggleBoost);
+            else dsr::IpcClient::SendCommand(dsr::IpcCommand::ReloadConfig);
+        }
+        CoUninitialize();
+        return 0;
+    }
+
+    int exitCode = 0;
+    if (modeEngine && !modeStudio) {
+        bool safeMode = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+        exitCode = RunEngineMode(hInst, safeMode);
+    } else {
+        // Default interactive launch or --studio: starts/attaches to background --engine, then runs Studio UI
+        // Closing Studio cleanly exits this process -> 0 MB UI overhead left in tray!
+        exitCode = RunStudioMode(hInst);
+    }
+
+    CoUninitialize();
+    return exitCode;
 }

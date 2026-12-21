@@ -130,8 +130,12 @@ bool StudioHost::Open(HINSTANCE hInst, const DSRConfig& cfg, const Callbacks& cb
     ImGui_ImplWin32_Init(m_hwnd);
     ImGui_ImplDX11_Init(m_device.Get(), m_ctx.Get());
 
+    m_previewer = std::make_unique<StudioScenePreviewer>();
+    m_previewer->Initialize(m_device.Get(), m_ctx.Get());
+
     m_state = std::make_unique<StudioState>();
     m_state->d3dDevice = m_device.Get();
+    m_state->previewer = m_previewer.get();
     m_state->hwnd = m_hwnd;
     m_state->config = cfg;
     m_state->daemonOnline = true;
@@ -151,6 +155,10 @@ void StudioHost::Shutdown() {
     if (!m_isOpen && !m_hwnd) return;
 
     FreeStudioThumbnails();
+    if (m_previewer) {
+        m_previewer->Shutdown();
+        m_previewer.reset();
+    }
 
     if (ImGui::GetCurrentContext()) {
         ImGui_ImplDX11_Shutdown();
@@ -206,124 +214,98 @@ void StudioHost::RenderFrame(const TelemetrySnapshot& telemetry) {
 
     float dt = ImGui::GetIO().DeltaTime;
     m_totalTime += dt;
+    m_state->totalTimeSec = m_totalTime;
 
     ImGuiViewport* vp = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(vp->Pos);
     ImGui::SetNextWindowSize(vp->Size);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
     ImGui::Begin("##DSRWallRoot", nullptr,
         ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
-        ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoBringToFrontOnFocus);
+        ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoScrollbar);
+    ImGui::PopStyleVar();
 
     ImDrawList* bgDl = ImGui::GetWindowDrawList();
     theme::DrawAmbientLiquidOrbs(bgDl, vp->Pos, vp->Size, m_totalTime);
 
-    // Top Floating Glass Header Bar
-    if (theme::BeginGlassCard("##top_header", nullptr, ImVec2(0, 64))) {
-        ImGui::TextColored(ImVec4(0.84f, 0.68f, 1.0f, 1.0f), "DSRWALL");
-        ImGui::SameLine(0, 18);
+    // Sticky 3-Zone Top Navigation Bar (matching Liquid Glass SaaS Web Studio)
+    const float topBarH = 60.0f;
+    ImVec2 barMin = vp->Pos;
+    ImVec2 barMax(vp->Pos.x + vp->Size.x, vp->Pos.y + topBarH);
+    bgDl->AddRectFilled(barMin, barMax, IM_COL32(9, 6, 18, 228));
+    bgDl->AddLine(ImVec2(barMin.x, barMax.y), ImVec2(barMax.x, barMax.y), IM_COL32(233, 213, 255, 34), 1.0f);
 
-        const auto* active = m_state->GetActiveWallpaper();
-        std::string activeTitle = active ? active->title : "No Wallpaper Selected";
-        theme::StatusPill(activeTitle.c_str(), theme::kPurpleBright);
-        ImGui::SameLine();
+    float contentMaxW = (std::min)(vp->Size.x - 48.0f, 1180.0f);
+    float sideMargin = (vp->Size.x - contentMaxW) * 0.5f;
 
-        bool alwaysOn = m_state->config.power.alwaysOnDefault;
-        theme::StatusPill(alwaysOn ? "Continuous Play" : "Auto-Pause",
-            alwaysOn ? theme::kEmerald : theme::kAmber);
-        ImGui::SameLine();
+    // Zone 1: Brand Wordmark
+    ImGui::SetCursorScreenPos(ImVec2(vp->Pos.x + sideMargin, vp->Pos.y + 18.0f));
+    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.96f, 0.94f, 1.0f, 1.0f));
+    ImGui::SetWindowFontScale(1.18f);
+    ImGui::TextUnformatted("DSRWall");
+    ImGui::SetWindowFontScale(1.0f);
+    ImGui::PopStyleColor();
 
-        if (telemetry.gamePaused) {
-            theme::StatusPill("Game Active: Stopped", theme::kAmber);
-        } else {
-            theme::StatusPill("< 20 MB Tray · Low Heat", theme::kEmerald);
-        }
-        ImGui::SameLine();
-
-        ImGui::SetCursorPosX((std::max)(ImGui::GetCursorPosX() + 12.0f, ImGui::GetWindowWidth() - 418.0f));
-        bool stopOnGame = m_state->config.power.pauseWhenGameRunning;
-        if (theme::GlassButton(stopOnGame ? "Stop on Game: ON" : "Stop on Game: OFF", ImVec2(158, 30), stopOnGame)) {
-            m_state->config.power.pauseWhenGameRunning = !m_state->config.power.pauseWhenGameRunning;
-            m_state->ApplyAndSync();
-        }
-        ImGui::SameLine();
-        bool boost = m_state->config.power.performanceBoost;
-        if (theme::GlassButton(boost ? "Eco Cool: ON" : "Eco Cool Mode", ImVec2(150, 30), boost)) {
-            m_state->config.power.performanceBoost = !m_state->config.power.performanceBoost;
-            m_state->ApplyAndSync();
-        }
-        ImGui::SameLine();
-        if (theme::GlassButton("Next", ImVec2(72, 30), false)) {
-            if (m_state->onNextWallpaper) m_state->onNextWallpaper();
-        }
+    // Zone 2: Centered Single-Line Tabs with Purple Underline
+    const char* tabLabels[] = { "Wallpapers", "Playback & Cooling", "Telemetry & Settings" };
+    float tabWidths[3]{};
+    float totalTabsW = 0.0f;
+    for (int i = 0; i < 3; ++i) {
+        tabWidths[i] = ImGui::CalcTextSize(tabLabels[i]).x + 28.0f;
+        totalTabsW += tabWidths[i];
     }
-    theme::EndGlassCard();
-
-    ImGui::Spacing();
-
-    // Left Navigation Rail + Main Content Pane
-    float bodyH = ImGui::GetContentRegionAvail().y;
-    if (theme::BeginGlassCard("##nav_rail", nullptr, ImVec2(220.0f, bodyH))) {
-        const char* navLabels[] = {
-            "Library", "Playback & Cooling", "Settings"
-        };
-        const int iconMap[] = { 0, 2, 5 };
-
-        float rowH = 44.0f;
-        float baseY = ImGui::GetCursorScreenPos().y;
-        m_state->navIndicatorY.target = static_cast<float>(m_state->activeTab) * (rowH + 8.0f);
-        float pillY = baseY + m_state->navIndicatorY.Update(dt);
-
-        ImDrawList* dl = ImGui::GetWindowDrawList();
-        ImVec2 railPos = ImGui::GetWindowPos();
-        dl->AddRectFilled(
-            ImVec2(railPos.x + 12.0f, pillY),
-            ImVec2(railPos.x + 208.0f, pillY + rowH),
-            IM_COL32(147, 51, 234, 92), 10.0f);
-        dl->AddRect(
-            ImVec2(railPos.x + 12.0f, pillY),
-            ImVec2(railPos.x + 208.0f, pillY + rowH),
-            IM_COL32(192, 132, 252, 145), 10.0f);
-
-        for (int i = 0; i < 3; ++i) {
-            ImVec2 p = ImGui::GetCursorScreenPos();
-            ImGui::PushID(i);
-            if (ImGui::InvisibleButton("##nav_btn", ImVec2(190.0f, rowH))) {
-                if (m_state->activeTab != i) {
-                    m_state->activeTab = i;
-                    m_state->tabFadeAlpha.Snap(0.15f);
-                    m_state->tabFadeAlpha.target = 1.0f;
-                }
+    float tabStartX = vp->Pos.x + (vp->Size.x - totalTabsW) * 0.5f;
+    for (int i = 0; i < 3; ++i) {
+        ImVec2 tp(tabStartX, vp->Pos.y + 12.0f);
+        ImGui::SetCursorScreenPos(tp);
+        ImGui::PushID(100 + i);
+        bool isCur = (m_state->activeTab == i);
+        if (ImGui::InvisibleButton("##top_tab", ImVec2(tabWidths[i], 38.0f))) {
+            if (!isCur) {
+                m_state->activeTab = i;
+                m_state->tabFadeAlpha.Snap(0.25f);
+                m_state->tabFadeAlpha.target = 1.0f;
             }
-            ImU32 iconCol = (m_state->activeTab == i) ? theme::kNeonOrchid : theme::kTextMuted;
-            theme::DrawVectorIcon(dl, iconMap[i], ImVec2(p.x + 20.0f, p.y + rowH * 0.5f), 9.0f, iconCol);
-            dl->AddText(ImVec2(p.x + 42.0f, p.y + (rowH - ImGui::GetFontSize()) * 0.5f),
-                (m_state->activeTab == i) ? theme::kTextPrimary : theme::kTextMuted, navLabels[i]);
-            ImGui::PopID();
         }
-
-        ImGui::SetCursorPosY(bodyH - 66.0f);
-        ImGui::Separator();
-        theme::StatusPill("Close [X] -> Tray (<20 MB)", theme::kEmerald);
+        bool hovered = ImGui::IsItemHovered();
+        ImU32 txtCol = isCur ? theme::kTextPrimary : (hovered ? theme::kTextPrimary : theme::kTextMuted);
+        ImVec2 ts = ImGui::CalcTextSize(tabLabels[i]);
+        bgDl->AddText(ImVec2(tp.x + (tabWidths[i] - ts.x) * 0.5f, tp.y + 9.0f), txtCol, tabLabels[i]);
+        if (isCur) {
+            bgDl->AddRectFilled(
+                ImVec2(tp.x + 10.0f, barMax.y - 3.0f),
+                ImVec2(tp.x + tabWidths[i] - 10.0f, barMax.y),
+                theme::kPurpleBright, 2.0f);
+        }
+        ImGui::PopID();
+        tabStartX += tabWidths[i];
     }
-    theme::EndGlassCard();
 
-    ImGui::SameLine(0.0f, 14.0f);
+    // Zone 3: Single Primary Action (+ Add MP4)
+    ImGui::SetCursorScreenPos(ImVec2(vp->Pos.x + vp->Size.x - sideMargin - 122.0f, vp->Pos.y + 14.0f));
+    if (theme::GlassButton("+ Add MP4", ImVec2(122.0f, 32.0f), true)) {
+        OpenMediaFileDialog(*m_state);
+    }
 
+    // Main Centered Scroll Container
     float alpha = m_state->tabFadeAlpha.Update(dt, 240.0f, 26.0f);
+    ImGui::SetCursorScreenPos(ImVec2(vp->Pos.x + sideMargin, vp->Pos.y + topBarH + 18.0f));
     ImGui::PushStyleVar(ImGuiStyleVar_Alpha, std::clamp(alpha, 0.1f, 1.0f));
-    ImGui::BeginChild("##main_content", ImVec2(0, bodyH), ImGuiChildFlags_None);
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+    ImGui::BeginChild("##main_content", ImVec2(contentMaxW, vp->Size.y - topBarH - 26.0f), ImGuiChildFlags_None);
     switch (m_state->activeTab) {
     case 0: RenderLibraryTab(*m_state); break;
     case 1: RenderDisplayFpsTab(*m_state); break;
     default: RenderSettingsTab(*m_state); break;
     }
     ImGui::EndChild();
+    ImGui::PopStyleColor();
     ImGui::PopStyleVar();
 
     ImGui::End();
 
     ImGui::Render();
-    const float clearCol[4] = { 0.035f, 0.024f, 0.071f, 0.72f };
+    const float clearCol[4] = { 0.035f, 0.024f, 0.071f, 0.94f };
     m_ctx->OMSetRenderTargets(1, m_rtv.GetAddressOf(), nullptr);
     m_ctx->ClearRenderTargetView(m_rtv.Get(), clearCol);
     ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());

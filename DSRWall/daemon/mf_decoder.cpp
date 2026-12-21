@@ -41,12 +41,17 @@ bool MFZeroCopyDecoder::Initialize(ID3D11Device* device) {
         mt->SetMultithreadProtected(TRUE);
     }
 
-    if (FAILED(MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET))) {
-        return false;
+    if (!m_mfStarted) {
+        if (FAILED(MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET))) {
+            return false;
+        }
+        m_mfStarted = true;
     }
 
-    if (FAILED(MFCreateDXGIDeviceManager(&m_resetToken, &m_dxgiManager))) {
-        return false;
+    if (!m_dxgiManager) {
+        if (FAILED(MFCreateDXGIDeviceManager(&m_resetToken, &m_dxgiManager))) {
+            return false;
+        }
     }
     if (FAILED(m_dxgiManager->ResetDevice(m_device, m_resetToken))) {
         return false;
@@ -57,7 +62,10 @@ bool MFZeroCopyDecoder::Initialize(ID3D11Device* device) {
 void MFZeroCopyDecoder::Shutdown() {
     CloseMedia();
     m_dxgiManager.Reset();
-    MFShutdown();
+    if (m_mfStarted) {
+        MFShutdown();
+        m_mfStarted = false;
+    }
     m_device = nullptr;
 }
 
@@ -68,6 +76,16 @@ void MFZeroCopyDecoder::CloseMedia() {
     m_imageSrv.Reset();
     m_imageTex.Reset();
     m_gifDecoder.Reset();
+
+    m_cpuSrvY.Reset();
+    m_cpuTexY.Reset();
+    m_cpuSrvUV.Reset();
+    m_cpuTexUV.Reset();
+    m_cpuSrvRGBA.Reset();
+    m_cpuTexRGBA.Reset();
+    m_cpuTexW = 0;
+    m_cpuTexH = 0;
+    m_cachedView = DecodedFrameView{};
 
     m_isOpen = false;
     m_isImage = false;
@@ -368,6 +386,139 @@ bool MFZeroCopyDecoder::GetOrCreateNV12SRVs(ID3D11Texture2D* tex, UINT subIdx, D
     return true;
 }
 
+bool MFZeroCopyDecoder::EnsureCpuUploadTextures(uint32_t w, uint32_t h) {
+    if (w == 0 || h == 0 || !m_device) return false;
+    if (m_cpuTexW == w && m_cpuTexH == h) {
+        if (m_isRGB32Fallback && m_cpuSrvRGBA) return true;
+        if (!m_isRGB32Fallback && m_cpuSrvY && m_cpuSrvUV) return true;
+    }
+
+    m_cpuSrvY.Reset();
+    m_cpuTexY.Reset();
+    m_cpuSrvUV.Reset();
+    m_cpuTexUV.Reset();
+    m_cpuSrvRGBA.Reset();
+    m_cpuTexRGBA.Reset();
+    m_cpuTexW = w;
+    m_cpuTexH = h;
+
+    if (m_isRGB32Fallback) {
+        D3D11_TEXTURE2D_DESC td{};
+        td.Width = w;
+        td.Height = h;
+        td.MipLevels = 1;
+        td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DYNAMIC;
+        td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        td.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        if (FAILED(m_device->CreateTexture2D(&td, nullptr, &m_cpuTexRGBA))) return false;
+        return SUCCEEDED(m_device->CreateShaderResourceView(m_cpuTexRGBA.Get(), nullptr, &m_cpuSrvRGBA));
+    }
+
+    D3D11_TEXTURE2D_DESC yDesc{};
+    yDesc.Width = w;
+    yDesc.Height = h;
+    yDesc.MipLevels = 1;
+    yDesc.ArraySize = 1;
+    yDesc.Format = m_isP010 ? DXGI_FORMAT_R16_UNORM : DXGI_FORMAT_R8_UNORM;
+    yDesc.SampleDesc.Count = 1;
+    yDesc.Usage = D3D11_USAGE_DYNAMIC;
+    yDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    yDesc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    if (FAILED(m_device->CreateTexture2D(&yDesc, nullptr, &m_cpuTexY))) return false;
+    if (FAILED(m_device->CreateShaderResourceView(m_cpuTexY.Get(), nullptr, &m_cpuSrvY))) return false;
+
+    D3D11_TEXTURE2D_DESC uvDesc = yDesc;
+    uvDesc.Width = (std::max)(1u, w / 2);
+    uvDesc.Height = (std::max)(1u, h / 2);
+    uvDesc.Format = m_isP010 ? DXGI_FORMAT_R16G16_UNORM : DXGI_FORMAT_R8G8_UNORM;
+    if (FAILED(m_device->CreateTexture2D(&uvDesc, nullptr, &m_cpuTexUV))) return false;
+    return SUCCEEDED(m_device->CreateShaderResourceView(m_cpuTexUV.Get(), nullptr, &m_cpuSrvUV));
+}
+
+bool MFZeroCopyDecoder::UploadCpuBuffer(IMFMediaBuffer* buf, DecodedFrameView& outView) {
+    if (!buf || !m_device || m_srcWidth == 0 || m_srcHeight == 0) return false;
+    if (!EnsureCpuUploadTextures(m_srcWidth, m_srcHeight)) return false;
+
+    BYTE* srcPtr = nullptr;
+    LONG srcPitch = 0;
+    DWORD curLen = 0;
+    bool locked2D = false;
+
+    Microsoft::WRL::ComPtr<IMF2DBuffer> buf2D;
+    if (SUCCEEDED(buf->QueryInterface(IID_PPV_ARGS(&buf2D)))) {
+        if (SUCCEEDED(buf2D->Lock2D(&srcPtr, &srcPitch))) {
+            locked2D = true;
+        }
+    }
+    if (!locked2D) {
+        if (FAILED(buf->Lock(&srcPtr, nullptr, &curLen)) || !srcPtr) {
+            return false;
+        }
+        if (m_isRGB32Fallback) srcPitch = static_cast<LONG>(m_srcWidth * 4);
+        else if (m_isP010) srcPitch = static_cast<LONG>(m_srcWidth * 2);
+        else srcPitch = static_cast<LONG>(m_srcWidth);
+    }
+
+    Microsoft::WRL::ComPtr<ID3D11DeviceContext> ctx;
+    m_device->GetImmediateContext(&ctx);
+
+    bool ok = false;
+    if (m_isRGB32Fallback) {
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        if (SUCCEEDED(ctx->Map(m_cpuTexRGBA.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+            const uint32_t rowBytes = m_srcWidth * 4;
+            for (uint32_t y = 0; y < m_srcHeight; ++y) {
+                memcpy(static_cast<uint8_t*>(mapped.pData) + y * mapped.RowPitch,
+                    srcPtr + static_cast<size_t>(y) * static_cast<size_t>(std::abs(srcPitch)), rowBytes);
+            }
+            ctx->Unmap(m_cpuTexRGBA.Get(), 0);
+            outView.srvRGBA = m_cpuSrvRGBA.Get();
+            ok = (outView.srvRGBA != nullptr);
+        }
+    } else {
+        const uint32_t bytesPerPx = m_isP010 ? 2u : 1u;
+        const uint32_t yRowBytes = m_srcWidth * bytesPerPx;
+        const uint32_t absPitch = static_cast<uint32_t>(std::abs(srcPitch));
+
+        D3D11_MAPPED_SUBRESOURCE mapY{};
+        if (SUCCEEDED(ctx->Map(m_cpuTexY.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapY))) {
+            for (uint32_t y = 0; y < m_srcHeight; ++y) {
+                memcpy(static_cast<uint8_t*>(mapY.pData) + y * mapY.RowPitch,
+                    srcPtr + static_cast<size_t>(y) * absPitch, yRowBytes);
+            }
+            ctx->Unmap(m_cpuTexY.Get(), 0);
+        }
+
+        const uint8_t* uvBase = srcPtr + static_cast<size_t>(m_srcHeight) * absPitch;
+        const uint32_t uvRows = (std::max)(1u, m_srcHeight / 2);
+        const uint32_t uvRowBytes = ((std::max)(1u, m_srcWidth / 2)) * 2u * bytesPerPx;
+        D3D11_MAPPED_SUBRESOURCE mapUV{};
+        if (SUCCEEDED(ctx->Map(m_cpuTexUV.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapUV))) {
+            for (uint32_t y = 0; y < uvRows; ++y) {
+                memcpy(static_cast<uint8_t*>(mapUV.pData) + y * mapUV.RowPitch,
+                    uvBase + static_cast<size_t>(y) * absPitch, uvRowBytes);
+            }
+            ctx->Unmap(m_cpuTexUV.Get(), 0);
+        }
+
+        outView.srvY = m_cpuSrvY.Get();
+        outView.srvUV = m_cpuSrvUV.Get();
+        ok = (outView.srvY != nullptr && outView.srvUV != nullptr);
+    }
+
+    if (locked2D && buf2D) buf2D->Unlock2D();
+    else buf->Unlock();
+
+    outView.width = m_srcWidth;
+    outView.height = m_srcHeight;
+    outView.isRGBA = m_isRGB32Fallback;
+    outView.is10Bit = m_isP010;
+    return ok;
+}
+
 bool MFZeroCopyDecoder::ReadNextVideoSample(DecodedFrameView& outView) {
     if (!m_reader) return false;
 
@@ -438,10 +589,20 @@ bool MFZeroCopyDecoder::ReadNextVideoSample(DecodedFrameView& outView) {
                     m_device->CreateShaderResourceView(tex.Get(), &sd, &m_imageSrv);
                 }
                 outView.srvRGBA = m_imageSrv.Get();
+                m_cachedView = outView;
                 return outView.srvRGBA != nullptr;
             }
-            return GetOrCreateNV12SRVs(tex.Get(), subIdx, outView);
+            bool ok = GetOrCreateNV12SRVs(tex.Get(), subIdx, outView);
+            if (ok) m_cachedView = outView;
+            return ok;
         }
+    }
+
+    // Fallback when codec MFT yields a CPU buffer instead of IMFDXGIBuffer
+    outView.ptsMs = ptsMs;
+    if (UploadCpuBuffer(buf.Get(), outView)) {
+        m_cachedView = outView;
+        return true;
     }
     return false;
 }
@@ -526,26 +687,10 @@ bool MFZeroCopyDecoder::Advance(double dtSec, float speed, DecodedFrameView& out
         }
     }
 
-    if (m_activeSample) {
-        Microsoft::WRL::ComPtr<IMFMediaBuffer> buf;
-        Microsoft::WRL::ComPtr<IMFDXGIBuffer> dxgiBuf;
-        Microsoft::WRL::ComPtr<ID3D11Texture2D> tex;
-        UINT subIdx = 0;
-        if (SUCCEEDED(m_activeSample->GetBufferByIndex(0, &buf)) &&
-            SUCCEEDED(buf.As(&dxgiBuf)) &&
-            SUCCEEDED(dxgiBuf->GetResource(IID_PPV_ARGS(&tex))) &&
-            SUCCEEDED(dxgiBuf->GetSubresourceIndex(&subIdx))) {
-            outView.width = m_srcWidth;
-            outView.height = m_srcHeight;
-            outView.isRGBA = m_isRGB32Fallback;
-            outView.is10Bit = m_isP010;
-            outView.ptsMs = m_currentPosMs;
-            if (m_isRGB32Fallback) {
-                outView.srvRGBA = m_imageSrv.Get();
-                return outView.srvRGBA != nullptr;
-            }
-            return GetOrCreateNV12SRVs(tex.Get(), subIdx, outView);
-        }
+    if (m_cachedView.srvY || m_cachedView.srvRGBA) {
+        outView = m_cachedView;
+        outView.ptsMs = m_currentPosMs;
+        return true;
     }
     return false;
 }

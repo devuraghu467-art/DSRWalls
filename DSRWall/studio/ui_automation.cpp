@@ -152,22 +152,19 @@ void RenderAutomationTab(StudioState& st) {
 }
 
 void RenderSettingsTab(StudioState& st) {
+    RenderTelemetryTab(st);
+    ImGui::Spacing();
+
     bool changed = false;
     float halfW = (ImGui::GetContentRegionAvail().x - 16.0f) * 0.5f;
 
-    if (theme::BeginGlassCard("##audio_settings", "Smart Audio & Windows Integration", ImVec2(halfW, 290.0f))) {
-        changed |= theme::GlassToggle("Muted by Default (Recommended)", &st.config.audio.mutedByDefault);
-        changed |= ImGui::SliderFloat("Master Volume", &st.config.audio.masterVolume, 0.0f, 1.0f, "%.0f%%");
-        changed |= theme::GlassToggle("Auto-Duck When Other Apps Play Audio", &st.config.audio.autoDuckOnOtherAudio);
-        changed |= theme::GlassToggle("Frame-1 Windows Static Wallpaper Sync", &st.config.frame1StaticSync,
-            "Syncs frame 1 to Windows desktop/lock screen for zero black flicker on boot.");
-
-        if (theme::GlassToggle("Start DSRWall with Windows (Tray Mode)", &st.config.startWithWindows)) {
+    if (theme::BeginGlassCard("##audio_settings", "Windows Integration & Color Tone", ImVec2(halfW, 300.0f))) {
+        if (theme::GlassToggle("Start DSRWall with Windows (Tray Engine)", &st.config.startWithWindows)) {
             HKEY hKey = nullptr;
             if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", 0, KEY_SET_VALUE, &hKey) == ERROR_SUCCESS) {
                 RegDeleteValueW(hKey, L"DSRWallDaemon");
                 if (st.config.startWithWindows) {
-                    std::wstring exeCmd = L"\"" + (fs::path(GetExeDirectory()) / L"DSRWall.exe").wstring() + L"\" --background";
+                    std::wstring exeCmd = L"\"" + (fs::path(GetExeDirectory()) / L"DSRWall.exe").wstring() + L"\" --engine";
                     RegSetValueExW(hKey, L"DSRWall", 0, REG_SZ,
                         reinterpret_cast<const BYTE*>(exeCmd.c_str()), static_cast<DWORD>((exeCmd.size() + 1) * sizeof(wchar_t)));
                 } else {
@@ -177,13 +174,22 @@ void RenderSettingsTab(StudioState& st) {
             }
             changed = true;
         }
-        ImGui::Text("Portable Mode: %s", st.config.portableMode ? "ACTIVE (portable.flag detected)" : "Standard (%LOCALAPPDATA%\\DSRWall)");
+        changed |= theme::GlassToggle("Muted by Default (Recommended)", &st.config.audio.mutedByDefault);
+        changed |= ImGui::SliderFloat("Master Volume", &st.config.audio.masterVolume, 0.0f, 1.0f, "%.0f%%");
+        changed |= theme::GlassToggle("Auto-Duck When Other Apps Play Audio", &st.config.audio.autoDuckOnOtherAudio);
+
+        if (WallpaperItem* item = st.GetActiveWallpaper()) {
+            ImGui::Separator();
+            changed |= ImGui::SliderFloat("Brightness", &item->visuals.brightness, -0.50f, 0.50f, "%.2f");
+            changed |= ImGui::SliderFloat("Contrast", &item->visuals.contrast, 0.50f, 2.00f, "%.2f");
+            changed |= ImGui::SliderFloat("Saturation", &item->visuals.saturation, 0.00f, 2.00f, "%.2f");
+        }
     }
     theme::EndGlassCard();
 
     ImGui::SameLine(0.0f, 16.0f);
 
-    if (theme::BeginGlassCard("##hotkeys_settings", "Global Hotkeys, Memory & CLI", ImVec2(halfW, 290.0f))) {
+    if (theme::BeginGlassCard("##hotkeys_settings", "Global Hotkeys, CLI & Presets", ImVec2(halfW, 300.0f))) {
         auto editHk = [&](const char* label, std::string& val) {
             char buf[64]{};
             strncpy_s(buf, val.c_str(), _TRUNCATE);
@@ -198,13 +204,12 @@ void RenderSettingsTab(StudioState& st) {
         editHk("Open Studio", st.config.hotkeyStudio);
 
         ImGui::Spacing();
-        ImGui::Text("Decode: %s | %.1f FPS | Private RAM: %.1f MB",
-            st.telemetry.codecName, st.telemetry.currentFps, st.telemetry.daemonPrivateRamMB);
-        if (theme::GlassButton("Trim Memory Now", ImVec2(150, 28), false)) {
-            if (st.onTrimMemory) st.onTrimMemory();
-        }
-        ImGui::Spacing();
+        ImGui::Text("Portable Mode: %s", st.config.portableMode ? "ACTIVE (portable.flag)" : "Standard (%LOCALAPPDATA%\\DSRWall)");
         ImGui::TextWrapped("CLI: DSRWall.exe --set \"clip.mp4\" --res 3840x2160 --fps 30 --profile boost");
+        ImGui::Spacing();
+        if (theme::GlassButton("Close Studio -> Tray (<20 MB)", ImVec2(240, 32), true)) {
+            if (st.hwnd) PostMessageW(st.hwnd, WM_CLOSE, 0, 0);
+        }
     }
     theme::EndGlassCard();
 

@@ -102,6 +102,7 @@ struct WallpaperItem {
     uint32_t fps = 0;
     uint32_t bitrateKbps = 0;
     std::string codec = "H.264";
+    int builtinSceneIndex = -1;     // 0..35 for embedded GPU shader scenes; -1 for local .mp4/image
 };
 
 struct PowerSettings {
@@ -189,6 +190,7 @@ bool ImportDSRPack(const std::wstring& filePath, WallpaperItem& outItem);
 
 std::string ComputeEfficiencyRating(uint32_t width, uint32_t height, uint32_t fps, uint32_t bitrateKbps, const std::string& codec);
 std::string MakeWallpaperId(const std::string& path);
+void SeedBuiltinWallpapers(DSRConfig& cfg);
 
 std::string WideToUtf8(const std::wstring& w);
 std::wstring Utf8ToWide(const std::string& s);

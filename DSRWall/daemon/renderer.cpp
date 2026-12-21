@@ -1,6 +1,6 @@
 #include "renderer.hpp"
-#include "embedded_shaders.hpp"
-#include <d3dcompiler.h>
+#include "wallpaper_vs_bytes.h"
+#include "wallpaper_ps_bytes.h"
 #include <shobjidl.h>
 #include <wincodec.h>
 #include <psapi.h>
@@ -81,6 +81,7 @@ bool WallpaperRenderer::Initialize(HWND hostHwnd, const RECT& virtualRect) {
     sd.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT;
     m_device->CreateSamplerState(&sd, &m_sampPoint);
 
+    m_hostHwnd = hostHwnd;
     DSRConfig defCfg;
     RebuildMonitorTargets(hostHwnd, virtualRect, defCfg);
     m_deviceLost = false;
@@ -109,39 +110,11 @@ void WallpaperRenderer::Shutdown() {
 }
 
 bool WallpaperRenderer::CreateShaders() {
-    fs::path shaderDir = fs::path(GetExeDirectory()) / L"shaders";
-    fs::path vsPath = shaderDir / L"wallpaper_vs.hlsl";
-    fs::path psPath = shaderDir / L"wallpaper_ps.hlsl";
-
-    Microsoft::WRL::ComPtr<ID3DBlob> vsBlob, psBlob, errBlob;
-    UINT compileFlags = D3DCOMPILE_OPTIMIZATION_LEVEL3;
-
-    HRESULT hrVs = E_FAIL;
-    if (fs::exists(vsPath)) {
-        hrVs = D3DCompileFromFile(vsPath.c_str(), nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE,
-            "main", "vs_5_0", compileFlags, 0, &vsBlob, &errBlob);
-    }
-    if (FAILED(hrVs)) {
-        hrVs = D3DCompile(shaders::kWallpaperVS, std::strlen(shaders::kWallpaperVS), "embedded_vs.hlsl",
-            nullptr, nullptr, "main", "vs_5_0", compileFlags, 0, &vsBlob, &errBlob);
-    }
-    if (FAILED(hrVs)) return false;
-
-    HRESULT hrPs = E_FAIL;
-    if (fs::exists(psPath)) {
-        hrPs = D3DCompileFromFile(psPath.c_str(), nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE,
-            "main", "ps_5_0", compileFlags, 0, &psBlob, &errBlob);
-    }
-    if (FAILED(hrPs)) {
-        hrPs = D3DCompile(shaders::kWallpaperPS, std::strlen(shaders::kWallpaperPS), "embedded_ps.hlsl",
-            nullptr, nullptr, "main", "ps_5_0", compileFlags, 0, &psBlob, &errBlob);
-    }
-    if (FAILED(hrPs)) return false;
-
-    if (FAILED(m_device->CreateVertexShader(vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), nullptr, &m_vs))) {
+    // Precompiled FXO bytecode embedded at build time via fxc.exe -> ZERO d3dcompiler_47.dll RAM!
+    if (FAILED(m_device->CreateVertexShader(shaders::g_wallpaper_vs, sizeof(shaders::g_wallpaper_vs), nullptr, &m_vs))) {
         return false;
     }
-    if (FAILED(m_device->CreatePixelShader(psBlob->GetBufferPointer(), psBlob->GetBufferSize(), nullptr, &m_ps))) {
+    if (FAILED(m_device->CreatePixelShader(shaders::g_wallpaper_ps, sizeof(shaders::g_wallpaper_ps), nullptr, &m_ps))) {
         return false;
     }
     return true;
@@ -169,20 +142,45 @@ void WallpaperRenderer::ResolveOutputSize(const MonitorSurface& ms, const Displa
     }
 }
 
-bool WallpaperRenderer::CreateSwapChainForMonitor(MonitorSurface& ms, HWND hostHwnd, const RECT& virtualRect, const DisplaySettings& disp) {
-    if (!ms.childHwnd) {
-        int relX = ms.desktopRect.left - virtualRect.left;
-        int relY = ms.desktopRect.top - virtualRect.top;
-        int w = ms.desktopRect.right - ms.desktopRect.left;
-        int h = ms.desktopRect.bottom - ms.desktopRect.top;
+namespace {
+void EnsurePaneClassRegistered(HINSTANCE hInst) {
+    static bool registered = false;
+    if (registered) return;
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = DefWindowProcW;
+    wc.hInstance = hInst;
+    wc.lpszClassName = L"DSRWallMonitorPaneClass";
+    wc.hbrBackground = nullptr;
+    RegisterClassExW(&wc);
+    registered = true;
+}
+} // namespace
 
-        ms.childHwnd = CreateWindowExW(
-            WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
-            L"STATIC", L"",
-            WS_CHILD | WS_VISIBLE,
-            relX, relY, w, h,
-            hostHwnd, nullptr, GetModuleHandleW(nullptr), nullptr);
+bool WallpaperRenderer::CreateSwapChainForMonitor(MonitorSurface& ms, HWND hostHwnd, const RECT& virtualRect, const DisplaySettings& disp) {
+    HWND targetHwnd = hostHwnd;
+    if (m_monitors.size() > 1) {
+        if (!ms.childHwnd) {
+            HINSTANCE hInst = GetModuleHandleW(nullptr);
+            EnsurePaneClassRegistered(hInst);
+            int relX = ms.desktopRect.left - virtualRect.left;
+            int relY = ms.desktopRect.top - virtualRect.top;
+            int w = ms.desktopRect.right - ms.desktopRect.left;
+            int h = ms.desktopRect.bottom - ms.desktopRect.top;
+
+            ms.childHwnd = CreateWindowExW(
+                WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
+                L"DSRWallMonitorPaneClass", L"",
+                WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
+                relX, relY, w, h,
+                hostHwnd, nullptr, hInst, nullptr);
+        }
+        targetHwnd = ms.childHwnd;
+    } else {
+        ms.childHwnd = nullptr;
+        targetHwnd = hostHwnd;
     }
+    if (!targetHwnd) return false;
 
     uint32_t targetW = ms.nativeWidth, targetH = ms.nativeHeight;
     ResolveOutputSize(ms, disp, targetW, targetH);
@@ -210,14 +208,14 @@ bool WallpaperRenderer::CreateSwapChainForMonitor(MonitorSurface& ms, HWND hostH
     scd.Flags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
 
     Microsoft::WRL::ComPtr<IDXGISwapChain1> sc1;
-    HRESULT hr = factory->CreateSwapChainForHwnd(m_device.Get(), ms.childHwnd, &scd, nullptr, nullptr, &sc1);
+    HRESULT hr = factory->CreateSwapChainForHwnd(m_device.Get(), targetHwnd, &scd, nullptr, nullptr, &sc1);
     if (FAILED(hr) && disp.hdr10Bit) {
         scd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-        hr = factory->CreateSwapChainForHwnd(m_device.Get(), ms.childHwnd, &scd, nullptr, nullptr, &sc1);
+        hr = factory->CreateSwapChainForHwnd(m_device.Get(), targetHwnd, &scd, nullptr, nullptr, &sc1);
     }
     if (FAILED(hr)) return false;
 
-    factory->MakeWindowAssociation(ms.childHwnd, DXGI_MWA_NO_ALT_ENTER);
+    factory->MakeWindowAssociation(targetHwnd, DXGI_MWA_NO_ALT_ENTER);
 
     if (FAILED(sc1.As(&ms.swapChain))) return false;
     ms.swapChain->SetMaximumFrameLatency(1);
@@ -285,6 +283,7 @@ BOOL CALLBACK MonitorEnumProc(HMONITOR hMon, HDC, LPRECT, LPARAM lp) {
 } // namespace
 
 bool WallpaperRenderer::RebuildMonitorTargets(HWND hostHwnd, const RECT& virtualRect, const DSRConfig& cfg) {
+    m_hostHwnd = hostHwnd;
     for (auto& m : m_monitors) {
         if (m.waitableObject) CloseHandle(m.waitableObject);
         if (m.childHwnd) DestroyWindow(m.childHwnd);
@@ -316,22 +315,30 @@ bool WallpaperRenderer::RenderFrame(
     float audioEnergy,
     double dtSec) {
 
-    if (m_monitors.empty() || !activeItem || decoders.empty()) return false;
+    if (m_monitors.empty() || !activeItem) return false;
+
+    const bool isBuiltin = (activeItem->builtinSceneIndex >= 0);
+    if (!isBuiltin && decoders.empty()) return false;
 
     const auto& vis = activeItem->visuals;
     const auto& disp = activeItem->display;
 
+    m_shaderTimeSec += static_cast<float>(dtSec) * disp.playbackSpeed;
+    if (m_shaderTimeSec > 36000.0f) m_shaderTimeSec -= 36000.0f;
+
     m_clock.SetEnabled(m_device.Get(), vis.clockOverlay);
 
-    // Advance decoders once per frame (Mirror/Spanned uses decoder[0], Independent uses decoder[i])
+    // Advance decoders once per frame only if not a built-in GPU scene
     std::vector<DecodedFrameView> views(decoders.size());
-    for (size_t i = 0; i < decoders.size(); ++i) {
-        if (decoders[i] && decoders[i]->IsOpen()) {
-            decoders[i]->Advance(dtSec, disp.playbackSpeed, views[i]);
+    if (!isBuiltin) {
+        for (size_t i = 0; i < decoders.size(); ++i) {
+            if (decoders[i] && decoders[i]->IsOpen()) {
+                decoders[i]->Advance(dtSec, disp.playbackSpeed, views[i]);
+            }
         }
     }
 
-    if (cfg.frame1StaticSync && !views.empty() && m_lastSyncedPath != Utf8ToWide(activeItem->path)) {
+    if (!isBuiltin && cfg.frame1StaticSync && !views.empty() && m_lastSyncedPath != Utf8ToWide(activeItem->path)) {
         if (views[0].srvY || views[0].srvRGBA) {
             SyncFrame1ToWindowsWallpaper(views[0]);
             m_lastSyncedPath = Utf8ToWide(activeItem->path);
@@ -387,9 +394,13 @@ bool WallpaperRenderer::RenderFrame(
             WaitForSingleObjectEx(ms.waitableObject, 16, TRUE);
         }
 
-        size_t decIdx = (cfg.multiMonitorMode == MultiMonitorMode::Independent && mIdx < decoders.size()) ? mIdx : 0;
-        const auto& fv = views[decIdx];
-        if (!fv.srvY && !fv.srvRGBA) continue;
+        DecodedFrameView fv{};
+        if (!isBuiltin) {
+            size_t decIdx = (cfg.multiMonitorMode == MultiMonitorMode::Independent && mIdx < decoders.size()) ? mIdx : 0;
+            if (decIdx >= views.size()) continue;
+            fv = views[decIdx];
+            if (!fv.srvY && !fv.srvRGBA) continue;
+        }
 
         float effScale = (std::clamp)(pwr.effectiveRenderScale, 0.5f, 1.5f);
         uint32_t rw = static_cast<uint32_t>((std::max)(320.0f, ms.swapWidth * effScale));
@@ -409,8 +420,8 @@ bool WallpaperRenderer::RenderFrame(
         vp.MaxDepth = 1.0f;
 
         WallpaperCBData cb{};
-        cb.sourceSize[0] = static_cast<float>((std::max)(fv.width, 1u));
-        cb.sourceSize[1] = static_cast<float>((std::max)(fv.height, 1u));
+        cb.sourceSize[0] = isBuiltin ? vp.Width : static_cast<float>((std::max)(fv.width, 1u));
+        cb.sourceSize[1] = isBuiltin ? vp.Height : static_cast<float>((std::max)(fv.height, 1u));
         cb.sourceSize[2] = 1.0f / cb.sourceSize[0];
         cb.sourceSize[3] = 1.0f / cb.sourceSize[1];
 
@@ -442,7 +453,7 @@ bool WallpaperRenderer::RenderFrame(
         cb.audioParams[0] = audioEnergy;
         cb.audioParams[1] = vis.audioReactive ? vis.audioReactiveIntensity : 0.0f;
         cb.audioParams[2] = vis.readabilityZone ? vis.readabilityStrength : 0.0f;
-        cb.audioParams[3] = fv.isRGBA ? 1.0f : (fv.is10Bit ? 2.0f : 0.0f);
+        cb.audioParams[3] = isBuiltin ? 3.0f : (fv.isRGBA ? 1.0f : (fv.is10Bit ? 2.0f : 0.0f));
 
         float spanOff = 0.0f, spanScale = 1.0f;
         if (cfg.multiMonitorMode == MultiMonitorMode::Spanned && m_monitors.size() > 1) {
@@ -450,7 +461,7 @@ bool WallpaperRenderer::RenderFrame(
             spanOff = static_cast<float>(mIdx) * spanScale;
         }
         cb.spanParams[0] = disp.hdr10Bit ? 1.0f : 0.0f;
-        cb.spanParams[1] = fv.is10Bit ? 1.0f : 0.0f;
+        cb.spanParams[1] = (!isBuiltin && fv.is10Bit) ? 1.0f : 0.0f;
         cb.spanParams[2] = spanOff;
         cb.spanParams[3] = spanScale;
 
@@ -461,6 +472,8 @@ bool WallpaperRenderer::RenderFrame(
 
         cb.clockLayout[0] = vis.clockOpacity;
         cb.clockLayout[1] = vp.Width / (std::max)(vp.Height, 1.0f);
+        cb.clockLayout[2] = isBuiltin ? static_cast<float>(activeItem->builtinSceneIndex) : 0.0f;
+        cb.clockLayout[3] = m_shaderTimeSec;
 
         D3D11_MAPPED_SUBRESOURCE mapped{};
         if (SUCCEEDED(m_ctx->Map(m_cb.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
@@ -610,12 +623,38 @@ void WallpaperRenderer::SyncFrame1ToWindowsWallpaper(const DecodedFrameView&) {
     SetProcessWorkingSetSizeEx(GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1), 0);
 }
 
+namespace {
+struct DSR_PROCESS_MEMORY_COUNTERS_EX2 {
+    DWORD cb;
+    DWORD PageFaultCount;
+    SIZE_T PeakWorkingSetSize;
+    SIZE_T WorkingSetSize;
+    SIZE_T QuotaPeakPagedPoolUsage;
+    SIZE_T QuotaPagedPoolUsage;
+    SIZE_T QuotaPeakNonPagedPoolUsage;
+    SIZE_T QuotaNonPagedPoolUsage;
+    SIZE_T PagefileUsage;
+    SIZE_T PeakPagefileUsage;
+    SIZE_T PrivateUsage;
+    SIZE_T PrivateWorkingSetSize;
+    ULONG64 PrivateCommitUsage;
+};
+} // namespace
+
 void WallpaperRenderer::QueryMemoryTelemetry(TelemetrySnapshot& snap) {
-    PROCESS_MEMORY_COUNTERS_EX pmc{};
-    pmc.cb = sizeof(pmc);
-    if (GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&pmc), sizeof(pmc))) {
-        snap.daemonPrivateRamMB = static_cast<double>(pmc.PrivateUsage) / (1024.0 * 1024.0);
-        snap.daemonWorkingSetMB = static_cast<double>(pmc.WorkingSetSize) / (1024.0 * 1024.0);
+    DSR_PROCESS_MEMORY_COUNTERS_EX2 pmc2{};
+    pmc2.cb = sizeof(pmc2);
+    if (GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&pmc2), sizeof(pmc2))) {
+        SIZE_T privWs = (pmc2.PrivateWorkingSetSize > 0) ? pmc2.PrivateWorkingSetSize : pmc2.WorkingSetSize;
+        snap.daemonPrivateRamMB = static_cast<double>(privWs) / (1024.0 * 1024.0);
+        snap.daemonWorkingSetMB = static_cast<double>(pmc2.WorkingSetSize) / (1024.0 * 1024.0);
+    } else {
+        PROCESS_MEMORY_COUNTERS_EX pmc{};
+        pmc.cb = sizeof(pmc);
+        if (GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&pmc), sizeof(pmc))) {
+            snap.daemonPrivateRamMB = static_cast<double>(pmc.PrivateUsage) / (1024.0 * 1024.0);
+            snap.daemonWorkingSetMB = static_cast<double>(pmc.WorkingSetSize) / (1024.0 * 1024.0);
+        }
     }
 
     if (m_adapter3) {
