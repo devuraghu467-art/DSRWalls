@@ -438,7 +438,7 @@ int RunEngineMode(HINSTANCE hInst, bool safeMode) {
                             decoders[i]->Initialize(renderer.GetDevice());
                         }
                         std::wstring wp = dsr::Utf8ToWide(target->path);
-                        if (decoders[i]->GetCurrentPath() != wp) {
+                        if (decoders[i]->GetCurrentPath() != wp || !decoders[i]->IsOpen()) {
                             decoders[i]->OpenMedia(wp, target->trimStartMs, target->trimEndMs, target->loopMode);
                         } else {
                             decoders[i]->SetTrim(target->trimStartMs, target->trimEndMs, target->loopMode);

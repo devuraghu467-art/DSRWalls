@@ -60,11 +60,14 @@ private:
     };
 
     bool OpenVideoMF(const std::wstring& path);
+    bool OpenVideoMFInternal(const std::wstring& path, bool enableVideoProcessing);
     bool OpenImageWIC(const std::wstring& path);
     bool ReadNextVideoSample(DecodedFrameView& outView);
     bool GetOrCreateNV12SRVs(ID3D11Texture2D* tex, UINT subIdx, DecodedFrameView& outView);
+    bool EnsureGpuCopyTextures(uint32_t w, uint32_t h, DXGI_FORMAT fmt);
     bool UploadCpuBuffer(IMFMediaBuffer* buf, DecodedFrameView& outView);
     bool EnsureCpuUploadTextures(uint32_t w, uint32_t h);
+    void RefreshCurrentMediaType();
     void InspectHardwareMFT();
 
     ID3D11Device* m_device = nullptr;
@@ -74,8 +77,18 @@ private:
     Microsoft::WRL::ComPtr<IMFSourceReader> m_reader;
     Microsoft::WRL::ComPtr<IMFSample> m_activeSample;
 
-    // Minimal fixed-size SRV pool (max 6 D3D11VA surface slices) -> zero per-frame allocations
+    // Minimal fixed-size SRV pool (max 6 D3D11VA surface slices when directly bindable)
     std::vector<SrvCacheEntry> m_srvPool;
+
+    // Single reusable GPU-only Texture2D (ArraySize=1, BIND_SHADER_RESOURCE) for D3D11VA decoder arrays
+    // (100% GPU-to-GPU CopySubresourceRegion, 0 CPU bytes copied, works with Texture2D HLSL slots)
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> m_gpuCopyTex;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> m_gpuCopySrvY;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> m_gpuCopySrvUV;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> m_gpuCopySrvRGBA;
+    uint32_t m_gpuCopyW = 0;
+    uint32_t m_gpuCopyH = 0;
+    DXGI_FORMAT m_gpuCopyFmt = DXGI_FORMAT_UNKNOWN;
 
     // Reusable dynamic textures for software MFT / CPU buffer fallback (when IMFDXGIBuffer is absent)
     Microsoft::WRL::ComPtr<ID3D11Texture2D> m_cpuTexY;

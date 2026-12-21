@@ -155,10 +155,13 @@ void RenderSettingsTab(StudioState& st) {
     RenderTelemetryTab(st);
     ImGui::Spacing();
 
+    const float uiScale = (std::max)(1.0f, ImGui::GetFontSize() / 16.5f);
     bool changed = false;
-    float halfW = (ImGui::GetContentRegionAvail().x - 16.0f) * 0.5f;
+    float colGap = 16.0f * uiScale;
+    float halfW = (ImGui::GetContentRegionAvail().x - colGap) * 0.5f;
+    float settingsCardH = 315.0f * uiScale;
 
-    if (theme::BeginGlassCard("##audio_settings", "Windows Integration & Color Tone", ImVec2(halfW, 300.0f))) {
+    if (theme::BeginGlassCard("##audio_settings", "Windows Integration & Color Tone", ImVec2(halfW, settingsCardH))) {
         if (theme::GlassToggle("Start DSRWall with Windows (Tray Engine)", &st.config.startWithWindows)) {
             HKEY hKey = nullptr;
             if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", 0, KEY_SET_VALUE, &hKey) == ERROR_SUCCESS) {
@@ -187,9 +190,9 @@ void RenderSettingsTab(StudioState& st) {
     }
     theme::EndGlassCard();
 
-    ImGui::SameLine(0.0f, 16.0f);
+    ImGui::SameLine(0.0f, colGap);
 
-    if (theme::BeginGlassCard("##hotkeys_settings", "Global Hotkeys, CLI & Presets", ImVec2(halfW, 300.0f))) {
+    if (theme::BeginGlassCard("##hotkeys_settings", "Global Hotkeys, CLI & Presets", ImVec2(halfW, settingsCardH))) {
         auto editHk = [&](const char* label, std::string& val) {
             char buf[64]{};
             strncpy_s(buf, val.c_str(), _TRUNCATE);
@@ -207,7 +210,7 @@ void RenderSettingsTab(StudioState& st) {
         ImGui::Text("Portable Mode: %s", st.config.portableMode ? "ACTIVE (portable.flag)" : "Standard (%LOCALAPPDATA%\\DSRWall)");
         ImGui::TextWrapped("CLI: DSRWall.exe --set \"clip.mp4\" --res 3840x2160 --fps 30 --profile boost");
         ImGui::Spacing();
-        if (theme::GlassButton("Close Studio -> Tray (<20 MB)", ImVec2(240, 32), true)) {
+        if (theme::GlassButton("Close Studio -> Tray (<20 MB)", ImVec2(248.0f * uiScale, 32.0f * uiScale), true)) {
             if (st.hwnd) PostMessageW(st.hwnd, WM_CLOSE, 0, 0);
         }
     }

@@ -5,6 +5,7 @@
 #include <shlwapi.h>
 #include <algorithm>
 #include <cctype>
+#include <cstddef>
 #include <cwctype>
 
 #pragma comment(lib, "mfplat.lib")
@@ -76,6 +77,14 @@ void MFZeroCopyDecoder::CloseMedia() {
     m_imageSrv.Reset();
     m_imageTex.Reset();
     m_gifDecoder.Reset();
+
+    m_gpuCopySrvRGBA.Reset();
+    m_gpuCopySrvUV.Reset();
+    m_gpuCopySrvY.Reset();
+    m_gpuCopyTex.Reset();
+    m_gpuCopyW = 0;
+    m_gpuCopyH = 0;
+    m_gpuCopyFmt = DXGI_FORMAT_UNKNOWN;
 
     m_cpuSrvY.Reset();
     m_cpuTexY.Reset();
@@ -225,33 +234,85 @@ void MFZeroCopyDecoder::InspectHardwareMFT() {
     m_codecName = detectedCodec + (m_hardwareDecode ? " (D3D11VA)" : " (SW FALLBACK)");
 }
 
+void MFZeroCopyDecoder::RefreshCurrentMediaType() {
+    if (!m_reader) return;
+    Microsoft::WRL::ComPtr<IMFMediaType> curType;
+    if (FAILED(m_reader->GetCurrentMediaType((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, &curType)) || !curType) {
+        return;
+    }
+
+    GUID sub = GUID_NULL;
+    if (SUCCEEDED(curType->GetGUID(MF_MT_SUBTYPE, &sub))) {
+        m_isP010 = (sub == MFVideoFormat_P010);
+        m_isRGB32Fallback = (sub == MFVideoFormat_RGB32 || sub == MFVideoFormat_ARGB32);
+    }
+
+    UINT32 w = 0, h = 0, num = 30, den = 1, br = 0;
+    MFGetAttributeSize(curType.Get(), MF_MT_FRAME_SIZE, &w, &h);
+    MFVideoArea area{};
+    UINT32 cbArea = 0;
+    if (SUCCEEDED(curType->GetBlob(MF_MT_MINIMUM_DISPLAY_APERTURE, reinterpret_cast<UINT8*>(&area), sizeof(area), &cbArea)) &&
+        cbArea == sizeof(area) && area.Area.cx > 0 && area.Area.cy > 0) {
+        w = static_cast<UINT32>(area.Area.cx);
+        h = static_cast<UINT32>(area.Area.cy);
+    }
+    MFGetAttributeRatio(curType.Get(), MF_MT_FRAME_RATE, &num, &den);
+    curType->GetUINT32(MF_MT_AVG_BITRATE, &br);
+
+    if (w > 0 && h > 0) {
+        m_srcWidth = w;
+        m_srcHeight = h;
+    }
+    m_srcFps = (den > 0 && num > 0) ? static_cast<float>(num) / static_cast<float>(den) : 30.0f;
+    if (br > 0) m_bitrateKbps = br / 1000;
+}
+
 bool MFZeroCopyDecoder::OpenVideoMF(const std::wstring& path) {
+    if (OpenVideoMFInternal(path, false)) {
+        return true;
+    }
+    // Clean fallback if GPU D3D11VA surface/format wasn't shader-samplable on this driver/codec
+    CloseMedia();
+    m_currentPath = path;
+    return OpenVideoMFInternal(path, true);
+}
+
+bool MFZeroCopyDecoder::OpenVideoMFInternal(const std::wstring& path, bool enableVideoProcessing) {
     Microsoft::WRL::ComPtr<IMFAttributes> attrs;
     if (FAILED(MFCreateAttributes(&attrs, 6))) return false;
 
-    attrs->SetUnknown(MF_SOURCE_READER_D3D_MANAGER, m_dxgiManager.Get());
-    attrs->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, TRUE);
-    // Strict zero-copy hygiene: disable CPU-copy video processing
-    attrs->SetUINT32(MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, FALSE);
-    attrs->SetUINT32(MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, FALSE);
-    attrs->SetUINT32(MF_LOW_LATENCY, TRUE);
+    if (!enableVideoProcessing && m_dxgiManager) {
+        attrs->SetUnknown(MF_SOURCE_READER_D3D_MANAGER, m_dxgiManager.Get());
+        attrs->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, TRUE);
+        attrs->SetUINT32(MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, FALSE);
+        attrs->SetUINT32(MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, FALSE);
+    } else {
+        attrs->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, TRUE);
+        attrs->SetUINT32(MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, TRUE);
+    }
 
     if (FAILED(MFCreateSourceReaderFromURL(path.c_str(), attrs.Get(), &m_reader))) {
         return false;
     }
 
-    // Select video stream only initially for minimum memory
+    // Select video stream only for minimum memory footprint
     m_reader->SetStreamSelection((DWORD)MF_SOURCE_READER_ALL_STREAMS, FALSE);
     m_reader->SetStreamSelection((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, TRUE);
 
-    Microsoft::WRL::ComPtr<IMFMediaType> nativeType;
     GUID targetSub = MFVideoFormat_NV12;
-    if (SUCCEEDED(m_reader->GetNativeMediaType((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0, &nativeType))) {
-        GUID sub = GUID_NULL;
-        nativeType->GetGUID(MF_MT_SUBTYPE, &sub);
-        if (sub == MFVideoFormat_P010) {
-            targetSub = MFVideoFormat_P010;
-            m_isP010 = true;
+    if (enableVideoProcessing) {
+        targetSub = MFVideoFormat_RGB32;
+        m_isP010 = false;
+        m_isRGB32Fallback = true;
+    } else {
+        Microsoft::WRL::ComPtr<IMFMediaType> nativeType;
+        if (SUCCEEDED(m_reader->GetNativeMediaType((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0, &nativeType))) {
+            GUID sub = GUID_NULL;
+            nativeType->GetGUID(MF_MT_SUBTYPE, &sub);
+            if (sub == MFVideoFormat_P010) {
+                targetSub = MFVideoFormat_P010;
+                m_isP010 = true;
+            }
         }
     }
 
@@ -261,8 +322,8 @@ bool MFZeroCopyDecoder::OpenVideoMF(const std::wstring& path) {
     outType->SetGUID(MF_MT_SUBTYPE, targetSub);
 
     if (FAILED(m_reader->SetCurrentMediaType((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, nullptr, outType.Get()))) {
-        // Fallback to NV12 if P010 wasn't accepted
         m_isP010 = false;
+        m_isRGB32Fallback = false;
         outType->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_NV12);
         if (FAILED(m_reader->SetCurrentMediaType((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, nullptr, outType.Get()))) {
             outType->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32);
@@ -273,17 +334,7 @@ bool MFZeroCopyDecoder::OpenVideoMF(const std::wstring& path) {
         }
     }
 
-    Microsoft::WRL::ComPtr<IMFMediaType> curType;
-    if (SUCCEEDED(m_reader->GetCurrentMediaType((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, &curType))) {
-        UINT32 w = 0, h = 0, num = 30, den = 1, br = 0;
-        MFGetAttributeSize(curType.Get(), MF_MT_FRAME_SIZE, &w, &h);
-        MFGetAttributeRatio(curType.Get(), MF_MT_FRAME_RATE, &num, &den);
-        curType->GetUINT32(MF_MT_AVG_BITRATE, &br);
-        m_srcWidth = w;
-        m_srcHeight = h;
-        m_srcFps = (den > 0 && num > 0) ? static_cast<float>(num) / static_cast<float>(den) : 30.0f;
-        m_bitrateKbps = br / 1000;
-    }
+    RefreshCurrentMediaType();
 
     PROPVARIANT var;
     PropVariantInit(&var);
@@ -302,8 +353,10 @@ bool MFZeroCopyDecoder::OpenVideoMF(const std::wstring& path) {
         m_playbackClockMs = 0.0;
     }
 
-    DecodedFrameView dummy{};
-    ReadNextVideoSample(dummy);
+    DecodedFrameView firstFrame{};
+    if (!ReadNextVideoSample(firstFrame) || (!firstFrame.srvY && !firstFrame.srvRGBA)) {
+        return false;
+    }
     return true;
 }
 
@@ -324,66 +377,125 @@ bool MFZeroCopyDecoder::SeekMs(uint64_t ms) {
     return false;
 }
 
-bool MFZeroCopyDecoder::GetOrCreateNV12SRVs(ID3D11Texture2D* tex, UINT subIdx, DecodedFrameView& outView) {
-    for (auto& entry : m_srvPool) {
-        if (entry.texPtr == tex && entry.subresource == subIdx) {
-            outView.srvY = entry.srvY.Get();
-            outView.srvUV = entry.srvUV.Get();
-            return true;
-        }
+bool MFZeroCopyDecoder::EnsureGpuCopyTextures(uint32_t w, uint32_t h, DXGI_FORMAT fmt) {
+    if (!m_device || w == 0 || h == 0) return false;
+    if (m_gpuCopyTex && m_gpuCopyW == w && m_gpuCopyH == h && m_gpuCopyFmt == fmt) {
+        if ((fmt == DXGI_FORMAT_B8G8R8A8_UNORM || fmt == DXGI_FORMAT_R8G8B8A8_UNORM) && m_gpuCopySrvRGBA) return true;
+        if (m_gpuCopySrvY && m_gpuCopySrvUV) return true;
     }
 
-    if (m_srvPool.size() >= 6) {
-        m_srvPool.erase(m_srvPool.begin());
-    }
+    m_gpuCopySrvRGBA.Reset();
+    m_gpuCopySrvUV.Reset();
+    m_gpuCopySrvY.Reset();
+    m_gpuCopyTex.Reset();
+    m_gpuCopyW = w;
+    m_gpuCopyH = h;
+    m_gpuCopyFmt = fmt;
 
     D3D11_TEXTURE2D_DESC td{};
-    tex->GetDesc(&td);
+    td.Width = w;
+    td.Height = h;
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = fmt;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
 
-    SrvCacheEntry entry{};
-    entry.texPtr = tex;
-    entry.subresource = subIdx;
-
-    D3D11_SHADER_RESOURCE_VIEW_DESC yDesc{};
-    yDesc.Format = m_isP010 ? DXGI_FORMAT_R16_UNORM : DXGI_FORMAT_R8_UNORM;
-    if (td.ArraySize > 1) {
-        yDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
-        yDesc.Texture2DArray.MostDetailedMip = 0;
-        yDesc.Texture2DArray.MipLevels = 1;
-        yDesc.Texture2DArray.FirstArraySlice = subIdx;
-        yDesc.Texture2DArray.ArraySize = 1;
-    } else {
-        yDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-        yDesc.Texture2D.MostDetailedMip = 0;
-        yDesc.Texture2D.MipLevels = 1;
+    if (FAILED(m_device->CreateTexture2D(&td, nullptr, &m_gpuCopyTex))) {
+        return false;
     }
 
-    if (FAILED(m_device->CreateShaderResourceView(tex, &yDesc, &entry.srvY))) {
+    if (fmt == DXGI_FORMAT_B8G8R8A8_UNORM || fmt == DXGI_FORMAT_R8G8B8A8_UNORM) {
+        D3D11_SHADER_RESOURCE_VIEW_DESC sd{};
+        sd.Format = fmt;
+        sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+        sd.Texture2D.MipLevels = 1;
+        return SUCCEEDED(m_device->CreateShaderResourceView(m_gpuCopyTex.Get(), &sd, &m_gpuCopySrvRGBA));
+    }
+
+    bool p010 = (fmt == DXGI_FORMAT_P010);
+    D3D11_SHADER_RESOURCE_VIEW_DESC yDesc{};
+    yDesc.Format = p010 ? DXGI_FORMAT_R16_UNORM : DXGI_FORMAT_R8_UNORM;
+    yDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+    yDesc.Texture2D.MipLevels = 1;
+    if (FAILED(m_device->CreateShaderResourceView(m_gpuCopyTex.Get(), &yDesc, &m_gpuCopySrvY))) {
         return false;
     }
 
     D3D11_SHADER_RESOURCE_VIEW_DESC uvDesc{};
-    uvDesc.Format = m_isP010 ? DXGI_FORMAT_R16G16_UNORM : DXGI_FORMAT_R8G8_UNORM;
-    if (td.ArraySize > 1) {
-        uvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
-        uvDesc.Texture2DArray.MostDetailedMip = 0;
-        uvDesc.Texture2DArray.MipLevels = 1;
-        uvDesc.Texture2DArray.FirstArraySlice = subIdx;
-        uvDesc.Texture2DArray.ArraySize = 1;
-    } else {
+    uvDesc.Format = p010 ? DXGI_FORMAT_R16G16_UNORM : DXGI_FORMAT_R8G8_UNORM;
+    uvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+    uvDesc.Texture2D.MipLevels = 1;
+    return SUCCEEDED(m_device->CreateShaderResourceView(m_gpuCopyTex.Get(), &uvDesc, &m_gpuCopySrvUV));
+}
+
+bool MFZeroCopyDecoder::GetOrCreateNV12SRVs(ID3D11Texture2D* tex, UINT subIdx, DecodedFrameView& outView) {
+    if (!tex || !m_device) return false;
+
+    D3D11_TEXTURE2D_DESC td{};
+    tex->GetDesc(&td);
+
+    // Fast path: bind directly ONLY when driver allocated single-slice shader-samplable Texture2D
+    if ((td.BindFlags & D3D11_BIND_SHADER_RESOURCE) != 0 && td.ArraySize == 1) {
+        for (auto& entry : m_srvPool) {
+            if (entry.texPtr == tex && entry.subresource == subIdx) {
+                outView.srvY = entry.srvY.Get();
+                outView.srvUV = entry.srvUV.Get();
+                outView.is10Bit = (td.Format == DXGI_FORMAT_P010);
+                return true;
+            }
+        }
+
+        if (m_srvPool.size() >= 6) {
+            m_srvPool.erase(m_srvPool.begin());
+        }
+
+        SrvCacheEntry entry{};
+        entry.texPtr = tex;
+        entry.subresource = subIdx;
+
+        bool p010 = (td.Format == DXGI_FORMAT_P010 || m_isP010);
+        D3D11_SHADER_RESOURCE_VIEW_DESC yDesc{};
+        yDesc.Format = p010 ? DXGI_FORMAT_R16_UNORM : DXGI_FORMAT_R8_UNORM;
+        yDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+        yDesc.Texture2D.MipLevels = 1;
+
+        D3D11_SHADER_RESOURCE_VIEW_DESC uvDesc{};
+        uvDesc.Format = p010 ? DXGI_FORMAT_R16G16_UNORM : DXGI_FORMAT_R8G8_UNORM;
         uvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-        uvDesc.Texture2D.MostDetailedMip = 0;
         uvDesc.Texture2D.MipLevels = 1;
+
+        if (SUCCEEDED(m_device->CreateShaderResourceView(tex, &yDesc, &entry.srvY)) &&
+            SUCCEEDED(m_device->CreateShaderResourceView(tex, &uvDesc, &entry.srvUV))) {
+            outView.srvY = entry.srvY.Get();
+            outView.srvUV = entry.srvUV.Get();
+            outView.is10Bit = p010;
+            m_srvPool.push_back(std::move(entry));
+            return true;
+        }
     }
 
-    if (FAILED(m_device->CreateShaderResourceView(tex, &uvDesc, &entry.srvUV))) {
+    // Standard D3D11VA path: decoder pool textures are ArraySize > 1 and/or D3D11_BIND_DECODER-only.
+    // Perform a zero-CPU-byte GPU-to-GPU CopySubresourceRegion into a single-slice BIND_SHADER_RESOURCE Texture2D!
+    DXGI_FORMAT copyFmt = td.Format;
+    if (copyFmt != DXGI_FORMAT_NV12 && copyFmt != DXGI_FORMAT_P010) {
+        copyFmt = m_isP010 ? DXGI_FORMAT_P010 : DXGI_FORMAT_NV12;
+    }
+    if (!EnsureGpuCopyTextures(td.Width, td.Height, copyFmt)) {
         return false;
     }
 
-    outView.srvY = entry.srvY.Get();
-    outView.srvUV = entry.srvUV.Get();
-    m_srvPool.push_back(std::move(entry));
-    return true;
+    Microsoft::WRL::ComPtr<ID3D11DeviceContext> ctx;
+    m_device->GetImmediateContext(&ctx);
+    if (!ctx) return false;
+
+    ctx->CopySubresourceRegion(m_gpuCopyTex.Get(), 0, 0, 0, 0, tex, subIdx, nullptr);
+
+    outView.srvY = m_gpuCopySrvY.Get();
+    outView.srvUV = m_gpuCopySrvUV.Get();
+    outView.is10Bit = (copyFmt == DXGI_FORMAT_P010);
+    return (outView.srvY != nullptr && outView.srvUV != nullptr);
 }
 
 bool MFZeroCopyDecoder::EnsureCpuUploadTextures(uint32_t w, uint32_t h) {
@@ -466,13 +578,14 @@ bool MFZeroCopyDecoder::UploadCpuBuffer(IMFMediaBuffer* buf, DecodedFrameView& o
     m_device->GetImmediateContext(&ctx);
 
     bool ok = false;
+    const ptrdiff_t signedPitch = static_cast<ptrdiff_t>(srcPitch);
     if (m_isRGB32Fallback) {
         D3D11_MAPPED_SUBRESOURCE mapped{};
         if (SUCCEEDED(ctx->Map(m_cpuTexRGBA.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
             const uint32_t rowBytes = m_srcWidth * 4;
             for (uint32_t y = 0; y < m_srcHeight; ++y) {
                 memcpy(static_cast<uint8_t*>(mapped.pData) + y * mapped.RowPitch,
-                    srcPtr + static_cast<size_t>(y) * static_cast<size_t>(std::abs(srcPitch)), rowBytes);
+                    srcPtr + static_cast<ptrdiff_t>(y) * signedPitch, rowBytes);
             }
             ctx->Unmap(m_cpuTexRGBA.Get(), 0);
             outView.srvRGBA = m_cpuSrvRGBA.Get();
@@ -481,25 +594,24 @@ bool MFZeroCopyDecoder::UploadCpuBuffer(IMFMediaBuffer* buf, DecodedFrameView& o
     } else {
         const uint32_t bytesPerPx = m_isP010 ? 2u : 1u;
         const uint32_t yRowBytes = m_srcWidth * bytesPerPx;
-        const uint32_t absPitch = static_cast<uint32_t>(std::abs(srcPitch));
 
         D3D11_MAPPED_SUBRESOURCE mapY{};
         if (SUCCEEDED(ctx->Map(m_cpuTexY.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapY))) {
             for (uint32_t y = 0; y < m_srcHeight; ++y) {
                 memcpy(static_cast<uint8_t*>(mapY.pData) + y * mapY.RowPitch,
-                    srcPtr + static_cast<size_t>(y) * absPitch, yRowBytes);
+                    srcPtr + static_cast<ptrdiff_t>(y) * signedPitch, yRowBytes);
             }
             ctx->Unmap(m_cpuTexY.Get(), 0);
         }
 
-        const uint8_t* uvBase = srcPtr + static_cast<size_t>(m_srcHeight) * absPitch;
+        const uint8_t* uvBase = srcPtr + static_cast<ptrdiff_t>(m_srcHeight) * signedPitch;
         const uint32_t uvRows = (std::max)(1u, m_srcHeight / 2);
         const uint32_t uvRowBytes = ((std::max)(1u, m_srcWidth / 2)) * 2u * bytesPerPx;
         D3D11_MAPPED_SUBRESOURCE mapUV{};
         if (SUCCEEDED(ctx->Map(m_cpuTexUV.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapUV))) {
             for (uint32_t y = 0; y < uvRows; ++y) {
                 memcpy(static_cast<uint8_t*>(mapUV.pData) + y * mapUV.RowPitch,
-                    uvBase + static_cast<size_t>(y) * absPitch, uvRowBytes);
+                    uvBase + static_cast<ptrdiff_t>(y) * signedPitch, uvRowBytes);
             }
             ctx->Unmap(m_cpuTexUV.Get(), 0);
         }
@@ -522,26 +634,41 @@ bool MFZeroCopyDecoder::UploadCpuBuffer(IMFMediaBuffer* buf, DecodedFrameView& o
 bool MFZeroCopyDecoder::ReadNextVideoSample(DecodedFrameView& outView) {
     if (!m_reader) return false;
 
-    DWORD streamIdx = 0;
-    DWORD flags = 0;
-    LONGLONG llPts = 0;
     Microsoft::WRL::ComPtr<IMFSample> sample;
+    LONGLONG llPts = 0;
+    bool rewound = false;
 
-    HRESULT hr = m_reader->ReadSample(
-        (DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM,
-        0, &streamIdx, &flags, &llPts, &sample);
+    for (int attempt = 0; attempt < 12; ++attempt) {
+        DWORD streamIdx = 0;
+        DWORD flags = 0;
+        sample.Reset();
 
-    if (FAILED(hr)) return false;
+        HRESULT hr = m_reader->ReadSample(
+            (DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM,
+            0, &streamIdx, &flags, &llPts, &sample);
 
-    if (flags & MF_SOURCE_READERF_ENDOFSTREAM) {
-        if (m_loopMode == LoopMode::PingPong) {
-            m_pingPongReverse = true;
-            uint64_t effectiveEnd = (m_trimEndMs > m_trimStartMs) ? m_trimEndMs : m_durationMs;
-            SeekMs(effectiveEnd > 33 ? effectiveEnd - 33 : m_trimStartMs);
-        } else {
-            SeekMs(m_trimStartMs);
+        if (FAILED(hr)) return false;
+
+        if (flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED) {
+            RefreshCurrentMediaType();
         }
-        return false;
+
+        if (flags & MF_SOURCE_READERF_ENDOFSTREAM) {
+            if (rewound) return false;
+            rewound = true;
+            if (m_loopMode == LoopMode::PingPong) {
+                m_pingPongReverse = true;
+                uint64_t effectiveEnd = (m_trimEndMs > m_trimStartMs) ? m_trimEndMs : m_durationMs;
+                SeekMs(effectiveEnd > 33 ? effectiveEnd - 33 : m_trimStartMs);
+            } else {
+                SeekMs(m_trimStartMs);
+            }
+            continue;
+        }
+
+        if (sample) {
+            break;
+        }
     }
 
     if (!sample) return false;
@@ -577,20 +704,32 @@ bool MFZeroCopyDecoder::ReadNextVideoSample(DecodedFrameView& outView) {
             outView.is10Bit = m_isP010;
             outView.ptsMs = ptsMs;
             if (m_isRGB32Fallback) {
-                if (!m_imageSrv || m_imageTex.Get() != tex.Get()) {
-                    m_imageTex = tex;
-                    m_imageSrv.Reset();
-                    D3D11_TEXTURE2D_DESC td{};
-                    tex->GetDesc(&td);
-                    D3D11_SHADER_RESOURCE_VIEW_DESC sd{};
-                    sd.Format = td.Format;
-                    sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-                    sd.Texture2D.MipLevels = 1;
-                    m_device->CreateShaderResourceView(tex.Get(), &sd, &m_imageSrv);
+                D3D11_TEXTURE2D_DESC td{};
+                tex->GetDesc(&td);
+                if ((td.BindFlags & D3D11_BIND_SHADER_RESOURCE) != 0 && td.ArraySize == 1) {
+                    if (!m_imageSrv || m_imageTex.Get() != tex.Get()) {
+                        m_imageTex = tex;
+                        m_imageSrv.Reset();
+                        D3D11_SHADER_RESOURCE_VIEW_DESC sd{};
+                        sd.Format = td.Format;
+                        sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+                        sd.Texture2D.MipLevels = 1;
+                        m_device->CreateShaderResourceView(tex.Get(), &sd, &m_imageSrv);
+                    }
+                    outView.srvRGBA = m_imageSrv.Get();
+                } else if (EnsureGpuCopyTextures(td.Width, td.Height, DXGI_FORMAT_B8G8R8A8_UNORM)) {
+                    Microsoft::WRL::ComPtr<ID3D11DeviceContext> ctx;
+                    m_device->GetImmediateContext(&ctx);
+                    if (ctx) {
+                        ctx->CopySubresourceRegion(m_gpuCopyTex.Get(), 0, 0, 0, 0, tex.Get(), subIdx, nullptr);
+                        outView.srvRGBA = m_gpuCopySrvRGBA.Get();
+                    }
                 }
-                outView.srvRGBA = m_imageSrv.Get();
-                m_cachedView = outView;
-                return outView.srvRGBA != nullptr;
+                if (outView.srvRGBA) {
+                    m_cachedView = outView;
+                    return true;
+                }
+                return false;
             }
             bool ok = GetOrCreateNV12SRVs(tex.Get(), subIdx, outView);
             if (ok) m_cachedView = outView;

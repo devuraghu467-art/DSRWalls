@@ -18,14 +18,16 @@ void RenderDisplayFpsTab(StudioState& st) {
     auto& p = st.config.power;
     bool changed = false;
 
+    const float uiScale = (std::max)(1.0f, ImGui::GetFontSize() / 16.5f);
     float availW = ImGui::GetContentRegionAvail().x;
-    float kpiW = (availW - 36.0f) * 0.25f;
+    float kpiGap = 12.0f * uiScale;
+    float kpiW = (availW - kpiGap * 3.0f) * 0.25f;
 
     // Top 4 KPI Glass Summary Cards (matching PlaybackPanel.tsx)
     auto drawKpi = [&](const char* id, const char* label, const char* value, const char* sub, ImVec4 valCol) {
-        if (theme::BeginGlassCard(id, nullptr, ImVec2(kpiW, 96.0f))) {
+        if (theme::BeginGlassCard(id, nullptr, ImVec2(kpiW, 102.0f * uiScale))) {
             ImGui::TextColored(ImVec4(0.75f, 0.69f, 0.88f, 0.85f), "%s", label);
-            ImGui::SetWindowFontScale(1.28f);
+            ImGui::SetWindowFontScale(1.24f);
             ImGui::TextColored(valCol, "%s", value);
             ImGui::SetWindowFontScale(1.0f);
             ImGui::TextColored(ImVec4(0.70f, 0.65f, 0.82f, 0.72f), "%s", sub);
@@ -37,19 +39,19 @@ void RenderDisplayFpsTab(StudioState& st) {
     snprintf(ramVal, sizeof(ramVal), "%.1f MB", st.telemetry.daemonPrivateRamMB);
     drawKpi("##kpi_ram", "Engine RAM", ramVal, "Strict < 20 MB Target",
         st.telemetry.daemonPrivateRamMB < 20.0 ? ImVec4(0.20f, 0.86f, 0.60f, 1.0f) : ImVec4(0.96f, 0.72f, 0.25f, 1.0f));
-    ImGui::SameLine(0.0f, 12.0f);
+    ImGui::SameLine(0.0f, kpiGap);
 
     drawKpi("##kpi_therm", "Thermal Load",
         p.performanceBoost ? "Low (Eco)" : "Balanced",
         p.performanceBoost ? "Eco Cool 30 FPS Cap" : "GPU Hardware Pacing",
         ImVec4(0.78f, 0.64f, 1.0f, 1.0f));
-    ImGui::SameLine(0.0f, 12.0f);
+    ImGui::SameLine(0.0f, kpiGap);
 
     drawKpi("##kpi_bat", "Battery Impact",
         p.pauseWhenGameRunning ? "Game Guard On" : "Minimal",
         st.telemetry.gamePaused ? "Stopped (Game Active)" : "Waitable VBlank Timer",
         ImVec4(0.95f, 0.93f, 1.0f, 1.0f));
-    ImGui::SameLine(0.0f, 12.0f);
+    ImGui::SameLine(0.0f, kpiGap);
 
     drawKpi("##kpi_ssd", "SSD Writes", "0 / min", "No disk thumbnail cache",
         ImVec4(0.20f, 0.86f, 0.60f, 1.0f));
@@ -57,18 +59,21 @@ void RenderDisplayFpsTab(StudioState& st) {
     ImGui::Spacing();
     ImGui::Spacing();
 
-    float halfW = (availW - 16.0f) * 0.5f;
+    float colGap = 16.0f * uiScale;
+    float halfW = (availW - colGap) * 0.5f;
+    float panelH = 440.0f * uiScale;
 
-    if (theme::BeginGlassCard("##res_card", "Playback, Resolution & GPU Scaling", ImVec2(halfW, 420.0f))) {
+    if (theme::BeginGlassCard("##res_card", "Playback, Resolution & GPU Scaling", ImVec2(halfW, panelH))) {
         ImGui::TextColored(ImVec4(0.75f, 0.68f, 0.90f, 1.0f), "Target Framerate (FPS)");
         struct FpsPreset { const char* label; uint32_t fps; };
         const FpsPreset fpsPresets[] = {
             {"24 FPS", 24}, {"30 FPS", 30}, {"60 FPS", 60}, {"120 FPS", 120}, {"Native", 0}
         };
+        float fpsBtnW = (ImGui::GetContentRegionAvail().x - 32.0f * uiScale) / 5.0f;
         for (int i = 0; i < IM_ARRAYSIZE(fpsPresets); ++i) {
-            if (i > 0) ImGui::SameLine(0.0f, 8.0f);
+            if (i > 0) ImGui::SameLine(0.0f, 8.0f * uiScale);
             bool active = (d.targetFps == fpsPresets[i].fps);
-            if (theme::GlassButton(fpsPresets[i].label, ImVec2(82.0f, 32.0f), active)) {
+            if (theme::GlassButton(fpsPresets[i].label, ImVec2(fpsBtnW, 32.0f * uiScale), active)) {
                 d.targetFps = fpsPresets[i].fps;
                 changed = true;
             }
@@ -119,9 +124,9 @@ void RenderDisplayFpsTab(StudioState& st) {
     }
     theme::EndGlassCard();
 
-    ImGui::SameLine(0.0f, 16.0f);
+    ImGui::SameLine(0.0f, colGap);
 
-    if (theme::BeginGlassCard("##cooling_card", "Cooling, Battery & Game Guard Rules", ImVec2(halfW, 420.0f))) {
+    if (theme::BeginGlassCard("##cooling_card", "Cooling, Battery & Game Guard Rules", ImVec2(halfW, panelH))) {
         changed |= theme::GlassToggle("Continuous Always-On Play", &p.alwaysOnDefault,
             "Never pauses when regular desktop windows or browsers are maximized.");
         changed |= theme::GlassToggle("Stop Wallpaper When Game Is Running", &p.pauseWhenGameRunning,

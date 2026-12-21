@@ -89,12 +89,25 @@ bool StudioHost::Open(HINSTANCE hInst, const DSRConfig& cfg, const Callbacks& cb
     wc.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
     RegisterClassExW(&wc);
 
+    RECT workArea{ 0, 0, 1280, 800 };
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &workArea, 0);
+    HDC screenDc = GetDC(nullptr);
+    int sysDpi = screenDc ? GetDeviceCaps(screenDc, LOGPIXELSX) : 96;
+    if (screenDc) ReleaseDC(nullptr, screenDc);
+
+    int areaW = static_cast<int>(workArea.right - workArea.left);
+    int areaH = static_cast<int>(workArea.bottom - workArea.top);
+    int winW = (std::min)((std::max)(800, areaW - 48), MulDiv(1260, sysDpi, 96));
+    int winH = (std::min)((std::max)(600, areaH - 40), MulDiv(880, sysDpi, 96));
+    int winX = static_cast<int>(workArea.left) + (areaW - winW) / 2;
+    int winY = static_cast<int>(workArea.top) + (areaH - winH) / 2;
+
     m_hwnd = CreateWindowExW(
         WS_EX_ACCEPTFILES,
         kStudioClassName,
         L"DSRWall Studio",
         WS_OVERLAPPEDWINDOW,
-        120, 80, 1280, 820,
+        winX, winY, winW, winH,
         nullptr, nullptr, m_hInst, this);
 
     if (!m_hwnd || !CreateDeviceD3D(m_hwnd)) {
@@ -127,6 +140,8 @@ bool StudioHost::Open(HINSTANCE hInst, const DSRConfig& cfg, const Callbacks& cb
     }
 
     theme::ApplyImGuiPurpleGlassStyle();
+    float dpiScale = (std::max)(1.0f, static_cast<float>(dpi) / 96.0f);
+    ImGui::GetStyle().ScaleAllSizes(dpiScale);
     ImGui_ImplWin32_Init(m_hwnd);
     ImGui_ImplDX11_Init(m_device.Get(), m_ctx.Get());
 
@@ -229,38 +244,42 @@ void StudioHost::RenderFrame(const TelemetrySnapshot& telemetry) {
     theme::DrawAmbientLiquidOrbs(bgDl, vp->Pos, vp->Size, m_totalTime);
 
     // Sticky 3-Zone Top Navigation Bar (matching Liquid Glass SaaS Web Studio)
-    const float topBarH = 60.0f;
+    const float uiScale = (std::max)(1.0f, ImGui::GetFontSize() / 16.5f);
+    const float topBarH = 62.0f * uiScale;
     ImVec2 barMin = vp->Pos;
     ImVec2 barMax(vp->Pos.x + vp->Size.x, vp->Pos.y + topBarH);
     bgDl->AddRectFilled(barMin, barMax, IM_COL32(9, 6, 18, 228));
     bgDl->AddLine(ImVec2(barMin.x, barMax.y), ImVec2(barMax.x, barMax.y), IM_COL32(233, 213, 255, 34), 1.0f);
 
-    float contentMaxW = (std::min)(vp->Size.x - 48.0f, 1180.0f);
+    float contentMaxW = (std::min)(vp->Size.x - 40.0f * uiScale, 1180.0f * uiScale);
     float sideMargin = (vp->Size.x - contentMaxW) * 0.5f;
 
     // Zone 1: Brand Wordmark
-    ImGui::SetCursorScreenPos(ImVec2(vp->Pos.x + sideMargin, vp->Pos.y + 18.0f));
-    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.96f, 0.94f, 1.0f, 1.0f));
     ImGui::SetWindowFontScale(1.18f);
+    float brandH = ImGui::GetTextLineHeight();
+    ImGui::SetCursorScreenPos(ImVec2(vp->Pos.x + sideMargin, vp->Pos.y + (topBarH - brandH) * 0.5f));
+    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.96f, 0.94f, 1.0f, 1.0f));
     ImGui::TextUnformatted("DSRWall");
-    ImGui::SetWindowFontScale(1.0f);
     ImGui::PopStyleColor();
+    ImGui::SetWindowFontScale(1.0f);
 
     // Zone 2: Centered Single-Line Tabs with Purple Underline
     const char* tabLabels[] = { "Wallpapers", "Playback & Cooling", "Telemetry & Settings" };
     float tabWidths[3]{};
     float totalTabsW = 0.0f;
     for (int i = 0; i < 3; ++i) {
-        tabWidths[i] = ImGui::CalcTextSize(tabLabels[i]).x + 28.0f;
+        tabWidths[i] = ImGui::CalcTextSize(tabLabels[i]).x + 28.0f * uiScale;
         totalTabsW += tabWidths[i];
     }
     float tabStartX = vp->Pos.x + (vp->Size.x - totalTabsW) * 0.5f;
+    float tabH = 38.0f * uiScale;
+    float tabTop = vp->Pos.y + (topBarH - tabH) * 0.5f;
     for (int i = 0; i < 3; ++i) {
-        ImVec2 tp(tabStartX, vp->Pos.y + 12.0f);
+        ImVec2 tp(tabStartX, tabTop);
         ImGui::SetCursorScreenPos(tp);
         ImGui::PushID(100 + i);
         bool isCur = (m_state->activeTab == i);
-        if (ImGui::InvisibleButton("##top_tab", ImVec2(tabWidths[i], 38.0f))) {
+        if (ImGui::InvisibleButton("##top_tab", ImVec2(tabWidths[i], tabH))) {
             if (!isCur) {
                 m_state->activeTab = i;
                 m_state->tabFadeAlpha.Snap(0.25f);
@@ -270,11 +289,11 @@ void StudioHost::RenderFrame(const TelemetrySnapshot& telemetry) {
         bool hovered = ImGui::IsItemHovered();
         ImU32 txtCol = isCur ? theme::kTextPrimary : (hovered ? theme::kTextPrimary : theme::kTextMuted);
         ImVec2 ts = ImGui::CalcTextSize(tabLabels[i]);
-        bgDl->AddText(ImVec2(tp.x + (tabWidths[i] - ts.x) * 0.5f, tp.y + 9.0f), txtCol, tabLabels[i]);
+        bgDl->AddText(ImVec2(tp.x + (tabWidths[i] - ts.x) * 0.5f, tp.y + (tabH - ts.y) * 0.5f), txtCol, tabLabels[i]);
         if (isCur) {
             bgDl->AddRectFilled(
-                ImVec2(tp.x + 10.0f, barMax.y - 3.0f),
-                ImVec2(tp.x + tabWidths[i] - 10.0f, barMax.y),
+                ImVec2(tp.x + 10.0f * uiScale, barMax.y - 3.0f),
+                ImVec2(tp.x + tabWidths[i] - 10.0f * uiScale, barMax.y),
                 theme::kPurpleBright, 2.0f);
         }
         ImGui::PopID();
@@ -282,17 +301,19 @@ void StudioHost::RenderFrame(const TelemetrySnapshot& telemetry) {
     }
 
     // Zone 3: Single Primary Action (+ Add MP4)
-    ImGui::SetCursorScreenPos(ImVec2(vp->Pos.x + vp->Size.x - sideMargin - 122.0f, vp->Pos.y + 14.0f));
-    if (theme::GlassButton("+ Add MP4", ImVec2(122.0f, 32.0f), true)) {
+    float addBtnW = ImGui::CalcTextSize("+ Add MP4").x + 30.0f * uiScale;
+    float addBtnH = ImGui::GetFrameHeight();
+    ImGui::SetCursorScreenPos(ImVec2(vp->Pos.x + vp->Size.x - sideMargin - addBtnW, vp->Pos.y + (topBarH - addBtnH) * 0.5f));
+    if (theme::GlassButton("+ Add MP4", ImVec2(addBtnW, addBtnH), true)) {
         OpenMediaFileDialog(*m_state);
     }
 
     // Main Centered Scroll Container
     float alpha = m_state->tabFadeAlpha.Update(dt, 240.0f, 26.0f);
-    ImGui::SetCursorScreenPos(ImVec2(vp->Pos.x + sideMargin, vp->Pos.y + topBarH + 18.0f));
+    ImGui::SetCursorScreenPos(ImVec2(vp->Pos.x + sideMargin, vp->Pos.y + topBarH + 14.0f * uiScale));
     ImGui::PushStyleVar(ImGuiStyleVar_Alpha, std::clamp(alpha, 0.1f, 1.0f));
     ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
-    ImGui::BeginChild("##main_content", ImVec2(contentMaxW, vp->Size.y - topBarH - 26.0f), ImGuiChildFlags_None);
+    ImGui::BeginChild("##main_content", ImVec2(contentMaxW, vp->Size.y - topBarH - 20.0f * uiScale), ImGuiChildFlags_None);
     switch (m_state->activeTab) {
     case 0: RenderLibraryTab(*m_state); break;
     case 1: RenderDisplayFpsTab(*m_state); break;
