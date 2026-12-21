@@ -1,0 +1,194 @@
+#include "glass_theme.hpp"
+#include <commdlg.h>
+#include <filesystem>
+#include <thread>
+
+namespace fs = std::filesystem;
+
+namespace dsr {
+
+static void LaunchExternalFFmpegOptimize(StudioState& st, const std::wstring& inputPath) {
+    if (st.ffmpegRunning || inputPath.empty()) return;
+    std::wstring ffmpeg = Utf8ToWide(st.config.automation.ffmpegPath);
+    if (ffmpeg.empty()) ffmpeg = L"ffmpeg.exe";
+
+    fs::path inP(inputPath);
+    fs::path outP = inP.parent_path() / (inP.stem().wstring() + L"_dsr_opt.mp4");
+    std::wstring cmd = L"\"" + ffmpeg + L"\" -y -i \"" + inputPath +
+        L"\" -c:v libx264 -profile:v high -level:v 4.2 -pix_fmt nv12 -crf 19 -preset fast -refs 3 -movflags +faststart \"" +
+        outP.wstring() + L"\"";
+
+    st.ffmpegRunning = true;
+    st.ffmpegStatus = "Optimizing with external ffmpeg.exe...";
+
+    std::thread([&st, cmd, outP]() {
+        STARTUPINFOW si{};
+        si.cb = sizeof(si);
+        PROCESS_INFORMATION pi{};
+        std::wstring mutableCmd = cmd;
+        if (CreateProcessW(nullptr, mutableCmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+            WaitForSingleObject(pi.hProcess, INFINITE);
+            DWORD code = 1;
+            GetExitCodeProcess(pi.hProcess, &code);
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+            st.ffmpegStatus = (code == 0) ? ("Optimized: " + WideToUtf8(outP.filename().wstring())) : "FFmpeg failed (check path/codecs)";
+        } else {
+            st.ffmpegStatus = "Could not launch ffmpeg.exe (set path in Automation)";
+        }
+        st.ffmpegRunning = false;
+    }).detach();
+}
+
+void RenderAutomationTab(StudioState& st) {
+    bool changed = false;
+    float halfW = (ImGui::GetContentRegionAvail().x - 16.0f) * 0.5f;
+
+    if (theme::BeginGlassCard("##power_card", "Power, Battery & Always-On Rules", ImVec2(halfW, 310.0f))) {
+        auto& p = st.config.power;
+        changed |= theme::GlassToggle("Always-On (No-Pause) Default", &p.alwaysOnDefault,
+            "Keeps wallpaper running smoothly at all times even when apps are maximized.");
+        if (!p.alwaysOnDefault) {
+            changed |= theme::GlassToggle("Pause on Fullscreen App (Opt-In)", &p.pauseOnFullscreen);
+            changed |= theme::GlassToggle("Pause on Maximized App (Opt-In)", &p.pauseOnMaximized);
+        }
+
+        changed |= theme::GlassToggle("Performance Boost Mode (Gaming)", &p.performanceBoost);
+        int boostFps = static_cast<int>(p.boostFpsCap);
+        if (ImGui::SliderInt("Boost Mode FPS Cap", &boostFps, 10, 60)) {
+            p.boostFpsCap = static_cast<uint32_t>(boostFps);
+            changed = true;
+        }
+
+        changed |= theme::GlassToggle("Auto AC / Battery Profile", &p.autoBatteryProfile);
+        int batFps = static_cast<int>(p.batteryFpsCap);
+        if (ImGui::SliderInt("Battery FPS Cap", &batFps, 15, 60)) {
+            p.batteryFpsCap = static_cast<uint32_t>(batFps);
+            changed = true;
+        }
+        changed |= ImGui::SliderFloat("Battery Render Scale", &p.batteryRenderScale, 0.50f, 1.00f, "%.2fx");
+
+        int lowThresh = static_cast<int>(p.lowBatteryThreshold);
+        if (ImGui::SliderInt("Low Battery Threshold (%)", &lowThresh, 5, 40)) {
+            p.lowBatteryThreshold = static_cast<uint32_t>(lowThresh);
+            changed = true;
+        }
+        changed |= theme::GlassToggle("Pause Below Low Battery", &p.pauseBelowLowBattery);
+        ImGui::SameLine();
+        changed |= theme::GlassToggle("Pause on Energy Saver", &p.pauseOnEnergySaver);
+    }
+    theme::EndGlassCard();
+
+    ImGui::SameLine(0.0f, 16.0f);
+
+    if (theme::BeginGlassCard("##sched_card", "Playlists, Day/Night & Theme Scheduler", ImVec2(halfW, 310.0f))) {
+        auto& au = st.config.automation;
+        changed |= theme::GlassToggle("Enable Smart Playlist Cycling", &au.playlistEnabled);
+        changed |= theme::GlassToggle("Non-Repeating Shuffle", &au.shuffle);
+        ImGui::SameLine();
+        changed |= theme::GlassToggle("Cycle on Startup", &au.cycleOnStartup);
+        int mins = static_cast<int>(au.cycleIntervalMinutes);
+        if (ImGui::SliderInt("Cycle Interval (min)", &mins, 1, 180)) {
+            au.cycleIntervalMinutes = static_cast<uint32_t>(mins);
+            changed = true;
+        }
+
+        ImGui::Separator();
+        changed |= theme::GlassToggle("Day / Night Time Schedule", &au.dayNightSchedule);
+        if (au.dayNightSchedule) {
+            changed |= ImGui::SliderInt("Day Start Hour", &au.dayStartHour, 4, 12);
+            changed |= ImGui::SliderInt("Night Start Hour", &au.nightStartHour, 16, 23);
+        }
+        changed |= theme::GlassToggle("Sync with Windows Light / Dark Theme", &au.syncWithWindowsTheme);
+
+        ImGui::Separator();
+        const char* mmModes[] = { "Single-Decode Mirror (Lowest RAM)", "Per-Monitor Independent", "Ultrawide Spanned" };
+        int mm = static_cast<int>(st.config.multiMonitorMode);
+        if (ImGui::Combo("Multi-Monitor Mode", &mm, mmModes, IM_ARRAYSIZE(mmModes))) {
+            st.config.multiMonitorMode = static_cast<MultiMonitorMode>(mm);
+            changed = true;
+        }
+    }
+    theme::EndGlassCard();
+
+    ImGui::Spacing();
+
+    if (theme::BeginGlassCard("##ffmpeg_card", "One-Click External FFmpeg Video Optimizer (Studio-Only)", ImVec2(0, 120.0f))) {
+        char ffBuf[260]{};
+        strncpy_s(ffBuf, st.config.automation.ffmpegPath.c_str(), _TRUNCATE);
+        ImGui::SetNextItemWidth(360.0f);
+        if (ImGui::InputTextWithHint("##ffmpeg_path", "Path to external ffmpeg.exe (optional, auto-PATH)", ffBuf, sizeof(ffBuf))) {
+            st.config.automation.ffmpegPath = ffBuf;
+            SaveConfig(st.config);
+        }
+        ImGui::SameLine();
+        WallpaperItem* active = st.GetActiveWallpaper();
+        if (theme::GlassButton("Optimize Active Clip (NV12 H.264)", ImVec2(240, 30), true) && active && !st.ffmpegRunning) {
+            LaunchExternalFFmpegOptimize(st, Utf8ToWide(active->path));
+        }
+        ImGui::SameLine();
+        ImGui::TextColored(ImVec4(0.76f, 0.70f, 0.92f, 1.0f), "%s", st.ffmpegStatus.c_str());
+    }
+    theme::EndGlassCard();
+
+    if (changed) {
+        st.ApplyAndSync();
+    }
+}
+
+void RenderSettingsTab(StudioState& st) {
+    bool changed = false;
+    float halfW = (ImGui::GetContentRegionAvail().x - 16.0f) * 0.5f;
+
+    if (theme::BeginGlassCard("##audio_settings", "Smart Audio & Windows Integration", ImVec2(halfW, 290.0f))) {
+        changed |= theme::GlassToggle("Muted by Default (Recommended)", &st.config.audio.mutedByDefault);
+        changed |= ImGui::SliderFloat("Master Volume", &st.config.audio.masterVolume, 0.0f, 1.0f, "%.0f%%");
+        changed |= theme::GlassToggle("Auto-Duck When Other Apps Play Audio", &st.config.audio.autoDuckOnOtherAudio);
+        changed |= theme::GlassToggle("Frame-1 Windows Static Wallpaper Sync", &st.config.frame1StaticSync,
+            "Syncs frame 1 to Windows desktop/lock screen for zero black flicker on boot.");
+
+        if (theme::GlassToggle("Start DSRWallDaemon with Windows", &st.config.startWithWindows)) {
+            HKEY hKey = nullptr;
+            if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", 0, KEY_SET_VALUE, &hKey) == ERROR_SUCCESS) {
+                if (st.config.startWithWindows) {
+                    std::wstring exe = (fs::path(GetExeDirectory()) / L"DSRWallDaemon.exe").wstring();
+                    RegSetValueExW(hKey, L"DSRWallDaemon", 0, REG_SZ,
+                        reinterpret_cast<const BYTE*>(exe.c_str()), static_cast<DWORD>((exe.size() + 1) * sizeof(wchar_t)));
+                } else {
+                    RegDeleteValueW(hKey, L"DSRWallDaemon");
+                }
+                RegCloseKey(hKey);
+            }
+            changed = true;
+        }
+        ImGui::Text("Portable Mode: %s", st.config.portableMode ? "ACTIVE (portable.flag detected)" : "Standard (%LOCALAPPDATA%\\DSRWall)");
+    }
+    theme::EndGlassCard();
+
+    ImGui::SameLine(0.0f, 16.0f);
+
+    if (theme::BeginGlassCard("##hotkeys_settings", "Global Hotkeys & CLI Control", ImVec2(halfW, 290.0f))) {
+        auto editHk = [&](const char* label, std::string& val) {
+            char buf[64]{};
+            strncpy_s(buf, val.c_str(), _TRUNCATE);
+            if (ImGui::InputText(label, buf, sizeof(buf))) {
+                val = buf;
+                changed = true;
+            }
+        };
+        editHk("Next Wallpaper", st.config.hotkeyNext);
+        editHk("Mute / Unmute", st.config.hotkeyMute);
+        editHk("Performance Boost", st.config.hotkeyBoost);
+        editHk("Open Studio", st.config.hotkeyStudio);
+
+        ImGui::Spacing();
+        ImGui::TextWrapped("CLI: DSRWallDaemon.exe --set \"clip.mp4\" --res 3840x2160 --fps 120 --profile boost");
+    }
+    theme::EndGlassCard();
+
+    if (changed) {
+        st.ApplyAndSync();
+    }
+}
+
+} // namespace dsr

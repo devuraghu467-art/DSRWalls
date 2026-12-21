@@ -1,0 +1,73 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-display: 'Plus Jakarta Sans', system-ui, sans-serif;
+    --font-sans: 'DM Sans', system-ui, sans-serif;
+    --font-mono: 'JetBrains Mono', monospace;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    background-color: #090612;
+    color: #f5f3ff;
+    overflow-x: hidden;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: var(--font-display);
+  }
+
+  .font-mono {
+    font-family: var(--font-mono);
+  }
+}
+
+@keyframes liquidFloatA {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(36px, -24px, 0) scale(1.06);
+  }
+}
+
+@keyframes liquidFloatB {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(-32px, 28px, 0) scale(1.05);
+  }
+}
+
+@keyframes subtleZoomPan {
+  0%, 100% {
+    transform: scale(1.02) translate3d(0, 0, 0);
+  }
+  50% {
+    transform: scale(1.07) translate3d(-1%, -0.8%, 0);
+  }
+}
+
+.animate-liquid-a {
+  animation: liquidFloatA 16s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.animate-liquid-b {
+  animation: liquidFloatB 20s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.animate-wallpaper-drift {
+  animation: subtleZoomPan 18s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-liquid-a,
+  .animate-liquid-b,
+  .animate-wallpaper-drift {
+    animation: none;
+  }
+}

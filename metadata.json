@@ -1,0 +1,6 @@
+{
+  "name": "DSRWall — Ultra-Lean Live MP4 Wallpaper",
+  "description": "Native Windows 10/11 live MP4 wallpaper studio designed for <20 MB RAM, continuous playback, minimal battery & heat, and zero SSD churn.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
