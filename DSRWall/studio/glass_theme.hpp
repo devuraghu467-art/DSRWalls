@@ -2,13 +2,15 @@
 #include <d3d11.h>
 #include <imgui.h>
 #include <array>
+#include <atomic>
 #include <deque>
+#include <functional>
+#include <memory>
+#include <mutex>
 #include <string>
-#include <unordered_map>
 #include <vector>
 #include "../common/config.hpp"
 #include "../common/telemetry.hpp"
-#include "ipc_client.hpp"
 
 namespace dsr {
 
@@ -30,14 +32,24 @@ struct MonitorDisplayInfo {
     std::string name;
 };
 
+struct FfmpegAsyncStatus {
+    std::atomic<bool> running{ false };
+    std::mutex mtx;
+    std::string text = "Idle";
+};
+
 struct StudioState {
     DSRConfig config;
     TelemetrySnapshot telemetry;
-    IpcClient ipc;
     ID3D11Device* d3dDevice = nullptr;
     HWND hwnd = nullptr;
 
-    int activeTab = 0; // 0=Library, 1=Studio Editor, 2=Display & FPS, 3=Power & Automation, 4=Telemetry, 5=Settings
+    // Direct in-process callbacks into unified DSRWall engine
+    std::function<void(const DSRConfig&)> onApplyConfig;
+    std::function<void()> onNextWallpaper;
+    std::function<void()> onTrimMemory;
+
+    int activeTab = 0; // 0=Library, 1=Playback & Cooling, 2=Settings
     SpringFloat navIndicatorY;
     SpringFloat tabFadeAlpha;
     std::array<float, 64> hoverAnim{};
@@ -45,7 +57,7 @@ struct StudioState {
     // Library UI state
     char searchBuf[128] = "";
     std::string activeTagFilter = "All";
-    bool daemonOnline = false;
+    bool daemonOnline = true;
     ULONGLONG lastTelemetryPollTick = 0;
 
     // Telemetry sparkline ring buffers
@@ -56,9 +68,8 @@ struct StudioState {
     // Detected monitors
     std::vector<MonitorDisplayInfo> monitors;
 
-    // FFmpeg optimizer async status
-    bool ffmpegRunning = false;
-    std::string ffmpegStatus = "Idle";
+    // FFmpeg optimizer async status (lifetime-safe across window close)
+    std::shared_ptr<FfmpegAsyncStatus> ffmpegJob = std::make_shared<FfmpegAsyncStatus>();
 
     // Unsaved config dirty flag
     bool configDirty = false;

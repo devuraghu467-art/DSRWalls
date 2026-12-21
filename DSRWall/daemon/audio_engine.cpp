@@ -66,9 +66,12 @@ void AudioEngine::CaptureLoop() {
             const float rc = 1.0f / (2.0f * 3.14159265f * 150.0f); // 150 Hz bass cutoff
             const float alpha = dt / (rc + dt);
             const int channels = pwfx->nChannels;
+            static constexpr GUID kSubTypeIeeeFloat = {
+                0x00000003u, 0x0000u, 0x0010u, { 0x80u, 0x00u, 0x00u, 0xAAu, 0x00u, 0x38u, 0x9Bu, 0x71u }
+            };
             const bool isFloat = (pwfx->wFormatTag == WAVE_FORMAT_IEEE_FLOAT) ||
                 (pwfx->wFormatTag == WAVE_FORMAT_EXTENSIBLE &&
-                 reinterpret_cast<WAVEFORMATEXTENSIBLE*>(pwfx)->SubFormat == KSDATAFORMAT_SUBTYPE_IEEE_FLOAT);
+                 IsEqualGUID(reinterpret_cast<WAVEFORMATEXTENSIBLE*>(pwfx)->SubFormat, kSubTypeIeeeFloat) != 0);
 
             while (!m_stopRequested.load()) {
                 if (WaitForSingleObject(m_stopEvent, 16) == WAIT_OBJECT_0) break;

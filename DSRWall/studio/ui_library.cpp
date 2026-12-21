@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
+#include <cwctype>
 #include <filesystem>
 #include <mutex>
 #include <thread>
@@ -230,7 +231,7 @@ void AddMediaFilesToLibrary(StudioState& st, const std::vector<std::wstring>& fi
         WallpaperItem item;
         item.id = id;
         item.path = utf8;
-        item.title = fs::path(wf).stem().string();
+        item.title = WideToUtf8(fs::path(wf).stem().wstring());
         item.tags = { "4K" };
         st.config.library.push_back(item);
         if (st.config.activeWallpaperId.empty()) {
@@ -248,7 +249,7 @@ void RenderLibraryTab(StudioState& st) {
         ImGui::InputTextWithHint("##search", "Search wallpapers, tags, codecs...", st.searchBuf, sizeof(st.searchBuf));
         ImGui::SameLine();
 
-        const char* tags[] = { "All", "Favorites", "4K", "120FPS", "OLED Dark", "Minimal", "Nature", "Anime" };
+        const char* tags[] = { "All", "Favorites", "Nature", "Anime", "Samurai", "Aesthetic", "4K" };
         for (const char* t : tags) {
             bool active = (st.activeTagFilter == t);
             if (theme::GlassButton(t, ImVec2(0, 0), active)) {
@@ -291,7 +292,7 @@ void RenderLibraryTab(StudioState& st) {
         if (theme::BeginGlassCard("##empty_lib", "Your Liquid Glass Library is Empty", ImVec2(0, 240))) {
             ImGui::TextWrapped("Drag and drop any .mp4, .mkv, .mov, .webm, .gif, .webp, .png, or .jpg wallpaper anywhere onto this window, or click '+ Add Media File' above.");
             ImGui::Spacing();
-            ImGui::TextColored(ImVec4(0.75f, 0.52f, 0.99f, 1.0f), "Tip: DSRWall decodes directly on GPU hardware (D3D11VA) keeping daemon RAM strictly under 20 MB.");
+            ImGui::TextColored(ImVec4(0.75f, 0.52f, 0.99f, 1.0f), "Tip: DSRWall decodes directly on GPU hardware (D3D11VA) keeping background RAM strictly under 20 MB.");
         }
         theme::EndGlassCard();
         return;
@@ -335,7 +336,7 @@ void RenderLibraryTab(StudioState& st) {
             }
 
             if (srv) {
-                ImGui::Image((ImTextureID)srv, thumbSize);
+                ImGui::Image(reinterpret_cast<ImTextureID>(static_cast<uintptr_t>(reinterpret_cast<uintptr_t>(srv))), thumbSize);
             } else {
                 ImVec2 p = ImGui::GetCursorScreenPos();
                 ImGui::GetWindowDrawList()->AddRectFilled(p, ImVec2(p.x + thumbSize.x, p.y + thumbSize.y), IM_COL32(28, 18, 52, 220), 8.0f);

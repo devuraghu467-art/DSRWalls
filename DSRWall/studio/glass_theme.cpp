@@ -23,8 +23,8 @@ WallpaperItem* StudioState::GetActiveWallpaper() {
 void StudioState::ApplyAndSync() {
     SaveConfig(config);
     configDirty = false;
-    if (ipc.EnsureDaemonRunning()) {
-        daemonOnline = ipc.ReloadConfig(&telemetry);
+    if (onApplyConfig) {
+        onApplyConfig(config);
     }
 }
 
@@ -193,7 +193,7 @@ bool BeginGlassCard(const char* id, const char* title, ImVec2 size, bool hoverGl
     ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 14.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(16, 14));
 
-    bool open = ImGui::BeginChild(id, size, true, ImGuiWindowFlags_NoScrollbar);
+    bool open = ImGui::BeginChild(id, size, ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar);
     g_cardPos = ImGui::GetWindowPos();
     g_cardSize = ImGui::GetWindowSize();
     g_cardGlow = hoverGlow;

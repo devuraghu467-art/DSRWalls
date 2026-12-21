@@ -224,7 +224,7 @@ bool LoadConfig(DSRConfig& cfg) {
     ResolveDataDirectory(&portable);
     cfg.portableMode = portable;
 
-    std::ifstream ifs(path);
+    std::ifstream ifs{ fs::path(path) };
     if (!ifs.is_open()) {
         SaveConfig(cfg);
         return false;
@@ -380,7 +380,7 @@ bool SaveConfig(const DSRConfig& cfg) {
     std::wstring path = GetConfigFilePath();
     std::wstring tmpPath = path + L".tmp";
     {
-        std::ofstream ofs(tmpPath, std::ios::trunc);
+        std::ofstream ofs{ fs::path(tmpPath), std::ios::trunc };
         if (!ofs.is_open()) return false;
         ofs << j.dump(2);
     }
@@ -391,14 +391,14 @@ bool ExportDSRPack(const std::wstring& filePath, const WallpaperItem& item) {
     json pack;
     pack["dsrpackVersion"] = 1;
     pack["preset"] = WallpaperToJson(item);
-    std::ofstream ofs(filePath, std::ios::trunc);
+    std::ofstream ofs{ fs::path(filePath), std::ios::trunc };
     if (!ofs.is_open()) return false;
     ofs << pack.dump(2);
     return true;
 }
 
 bool ImportDSRPack(const std::wstring& filePath, WallpaperItem& outItem) {
-    std::ifstream ifs(filePath);
+    std::ifstream ifs{ fs::path(filePath) };
     if (!ifs.is_open()) return false;
     try {
         json pack;

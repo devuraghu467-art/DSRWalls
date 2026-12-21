@@ -1,7 +1,7 @@
 @echo off
 setlocal enabledelayedexpansion
 echo ============================================================
-echo   DSRWall Native C++20 Build Script (MSVC x64 Release)
+echo   DSRWall Single-App Native C++20 Build (MSVC x64 Release)
 echo ============================================================
 
 where cl >nul 2>nul
@@ -29,7 +29,7 @@ if %ERRORLEVEL% NEQ 0 (
 )
 
 if not exist build mkdir build
-cmake -S . -B build -A x64 -DCMAKE_BUILD_TYPE=Release
+cmake -S . -B build -A x64
 if %ERRORLEVEL% NEQ 0 (
     echo [ERROR] CMake configure failed.
     exit /b 1
@@ -42,16 +42,14 @@ if %ERRORLEVEL% NEQ 0 (
 )
 
 if not exist dist mkdir dist
-if not exist dist\shaders mkdir dist\shaders
-copy /Y build\Release\DSRWallDaemon.exe dist\ >nul
-copy /Y build\Release\DSRWallStudio.exe dist\ >nul
-copy /Y shaders\*.hlsl dist\shaders\ >nul
+copy /Y build\Release\DSRWall.exe dist\DSRWall.exe >nul
+if %ERRORLEVEL% NEQ 0 (
+    echo [ERROR] DSRWall.exe output not found.
+    exit /b 1
+)
 
 echo.
-echo [SUCCESS] Built DSRWall into .\dist\
-echo   - dist\DSRWallDaemon.exe
-echo   - dist\DSRWallStudio.exe
-echo   - dist\shaders\wallpaper_vs.hlsl
-echo   - dist\shaders\wallpaper_ps.hlsl
+echo [SUCCESS] Built single standalone executable:
+echo   - dist\DSRWall.exe
 echo.
 endlocal

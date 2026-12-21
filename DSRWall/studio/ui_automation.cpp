@@ -8,7 +8,8 @@ namespace fs = std::filesystem;
 namespace dsr {
 
 static void LaunchExternalFFmpegOptimize(StudioState& st, const std::wstring& inputPath) {
-    if (st.ffmpegRunning || inputPath.empty()) return;
+    auto job = st.ffmpegJob;
+    if (!job || job->running.load() || inputPath.empty()) return;
     std::wstring ffmpeg = Utf8ToWide(st.config.automation.ffmpegPath);
     if (ffmpeg.empty()) ffmpeg = L"ffmpeg.exe";
 
@@ -18,25 +19,33 @@ static void LaunchExternalFFmpegOptimize(StudioState& st, const std::wstring& in
         L"\" -c:v libx264 -profile:v high -level:v 4.2 -pix_fmt nv12 -crf 19 -preset fast -refs 3 -movflags +faststart \"" +
         outP.wstring() + L"\"";
 
-    st.ffmpegRunning = true;
-    st.ffmpegStatus = "Optimizing with external ffmpeg.exe...";
+    job->running.store(true);
+    {
+        std::lock_guard<std::mutex> lk(job->mtx);
+        job->text = "Optimizing with external ffmpeg.exe...";
+    }
 
-    std::thread([&st, cmd, outP]() {
+    std::thread([job, cmd, outP]() {
         STARTUPINFOW si{};
         si.cb = sizeof(si);
         PROCESS_INFORMATION pi{};
         std::wstring mutableCmd = cmd;
+        std::string resultMsg;
         if (CreateProcessW(nullptr, mutableCmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
             WaitForSingleObject(pi.hProcess, INFINITE);
             DWORD code = 1;
             GetExitCodeProcess(pi.hProcess, &code);
             CloseHandle(pi.hThread);
             CloseHandle(pi.hProcess);
-            st.ffmpegStatus = (code == 0) ? ("Optimized: " + WideToUtf8(outP.filename().wstring())) : "FFmpeg failed (check path/codecs)";
+            resultMsg = (code == 0) ? ("Optimized: " + WideToUtf8(outP.filename().wstring())) : "FFmpeg failed (check path/codecs)";
         } else {
-            st.ffmpegStatus = "Could not launch ffmpeg.exe (set path in Automation)";
+            resultMsg = "Could not launch ffmpeg.exe (set path in Settings)";
         }
-        st.ffmpegRunning = false;
+        {
+            std::lock_guard<std::mutex> lk(job->mtx);
+            job->text = resultMsg;
+        }
+        job->running.store(false);
     }).detach();
 }
 
@@ -123,11 +132,17 @@ void RenderAutomationTab(StudioState& st) {
         }
         ImGui::SameLine();
         WallpaperItem* active = st.GetActiveWallpaper();
-        if (theme::GlassButton("Optimize Active Clip (NV12 H.264)", ImVec2(240, 30), true) && active && !st.ffmpegRunning) {
+        bool busy = st.ffmpegJob && st.ffmpegJob->running.load();
+        if (theme::GlassButton("Optimize Active Clip (NV12 H.264)", ImVec2(240, 30), true) && active && !busy) {
             LaunchExternalFFmpegOptimize(st, Utf8ToWide(active->path));
         }
         ImGui::SameLine();
-        ImGui::TextColored(ImVec4(0.76f, 0.70f, 0.92f, 1.0f), "%s", st.ffmpegStatus.c_str());
+        std::string statusText = "Idle";
+        if (st.ffmpegJob) {
+            std::lock_guard<std::mutex> lk(st.ffmpegJob->mtx);
+            statusText = st.ffmpegJob->text;
+        }
+        ImGui::TextColored(ImVec4(0.76f, 0.70f, 0.92f, 1.0f), "%s", statusText.c_str());
     }
     theme::EndGlassCard();
 
@@ -147,15 +162,16 @@ void RenderSettingsTab(StudioState& st) {
         changed |= theme::GlassToggle("Frame-1 Windows Static Wallpaper Sync", &st.config.frame1StaticSync,
             "Syncs frame 1 to Windows desktop/lock screen for zero black flicker on boot.");
 
-        if (theme::GlassToggle("Start DSRWallDaemon with Windows", &st.config.startWithWindows)) {
+        if (theme::GlassToggle("Start DSRWall with Windows (Tray Mode)", &st.config.startWithWindows)) {
             HKEY hKey = nullptr;
             if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", 0, KEY_SET_VALUE, &hKey) == ERROR_SUCCESS) {
+                RegDeleteValueW(hKey, L"DSRWallDaemon");
                 if (st.config.startWithWindows) {
-                    std::wstring exe = (fs::path(GetExeDirectory()) / L"DSRWallDaemon.exe").wstring();
-                    RegSetValueExW(hKey, L"DSRWallDaemon", 0, REG_SZ,
-                        reinterpret_cast<const BYTE*>(exe.c_str()), static_cast<DWORD>((exe.size() + 1) * sizeof(wchar_t)));
+                    std::wstring exeCmd = L"\"" + (fs::path(GetExeDirectory()) / L"DSRWall.exe").wstring() + L"\" --background";
+                    RegSetValueExW(hKey, L"DSRWall", 0, REG_SZ,
+                        reinterpret_cast<const BYTE*>(exeCmd.c_str()), static_cast<DWORD>((exeCmd.size() + 1) * sizeof(wchar_t)));
                 } else {
-                    RegDeleteValueW(hKey, L"DSRWallDaemon");
+                    RegDeleteValueW(hKey, L"DSRWall");
                 }
                 RegCloseKey(hKey);
             }
@@ -167,7 +183,7 @@ void RenderSettingsTab(StudioState& st) {
 
     ImGui::SameLine(0.0f, 16.0f);
 
-    if (theme::BeginGlassCard("##hotkeys_settings", "Global Hotkeys & CLI Control", ImVec2(halfW, 290.0f))) {
+    if (theme::BeginGlassCard("##hotkeys_settings", "Global Hotkeys, Memory & CLI", ImVec2(halfW, 290.0f))) {
         auto editHk = [&](const char* label, std::string& val) {
             char buf[64]{};
             strncpy_s(buf, val.c_str(), _TRUNCATE);
@@ -178,11 +194,17 @@ void RenderSettingsTab(StudioState& st) {
         };
         editHk("Next Wallpaper", st.config.hotkeyNext);
         editHk("Mute / Unmute", st.config.hotkeyMute);
-        editHk("Performance Boost", st.config.hotkeyBoost);
+        editHk("Eco Cool Mode", st.config.hotkeyBoost);
         editHk("Open Studio", st.config.hotkeyStudio);
 
         ImGui::Spacing();
-        ImGui::TextWrapped("CLI: DSRWallDaemon.exe --set \"clip.mp4\" --res 3840x2160 --fps 120 --profile boost");
+        ImGui::Text("Decode: %s | %.1f FPS | Private RAM: %.1f MB",
+            st.telemetry.codecName, st.telemetry.currentFps, st.telemetry.daemonPrivateRamMB);
+        if (theme::GlassButton("Trim Memory Now", ImVec2(150, 28), false)) {
+            if (st.onTrimMemory) st.onTrimMemory();
+        }
+        ImGui::Spacing();
+        ImGui::TextWrapped("CLI: DSRWall.exe --set \"clip.mp4\" --res 3840x2160 --fps 30 --profile boost");
     }
     theme::EndGlassCard();
 

@@ -21,8 +21,8 @@ void RenderTelemetryTab(StudioState& st) {
         ImGui::Text("GPU Shared Video Buffer:     %.1f MB", t.gpuSharedVramMB);
 
         ImGui::Spacing();
-        if (theme::GlassButton("Trim Daemon Working Set Now", ImVec2(220, 30), true)) {
-            st.ipc.SendCommand(IpcCommand::TrimWorkingSet, &st.telemetry);
+        if (theme::GlassButton("Trim Working Set Now", ImVec2(220, 30), true)) {
+            if (st.onTrimMemory) st.onTrimMemory();
         }
     }
     theme::EndGlassCard();

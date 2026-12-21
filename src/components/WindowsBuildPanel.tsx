@@ -17,7 +17,7 @@ export function WindowsBuildPanel({
 }: WindowsBuildPanelProps) {
   const [copiedCmd, setCopiedCmd] = useState(false);
 
-  const cliCommand = `DSRWallDaemon.exe --set "${
+  const cliCommand = `DSRWall.exe --set "${
     activeWallpaper?.kind === 'mp4'
       ? `${activeWallpaper.title}.mp4`
       : 'C:\\Wallpapers\\my_wallpaper.mp4'
@@ -55,19 +55,18 @@ export function WindowsBuildPanel({
         </div>
         <p className="mt-2 text-sm text-purple-200/75 leading-relaxed">
           The native C++20 / DirectX 11 source code lives in{' '}
-          <span className="font-mono text-purple-100">DSRWall/</span>. Because
-          this cloud preview runs on Linux, pre-compiled{' '}
-          <span className="font-mono text-purple-100">.exe</span> binaries
-          must be compiled on Windows—either automatically via the included
-          GitHub Actions workflow (
+          <span className="font-mono text-purple-100">DSRWall/</span> and
+          compiles into a single standalone{' '}
+          <span className="font-mono text-purple-100">DSRWall.exe</span>{' '}
+          (with embedded shaders and zero daemon process). Because this cloud
+          preview runs on Linux, compile it on Windows—either via GitHub
+          Actions (
           <span className="font-mono text-purple-100">
             .github/workflows/build-windows.yml
           </span>
           ) to download{' '}
-          <span className="font-mono text-purple-100">
-            DSRWall-Windows-x64.zip
-          </span>
-          , or locally with Visual Studio Build Tools and CMake.
+          <span className="font-mono text-purple-100">DSRWall.exe</span>, or
+          locally with Visual Studio Build Tools and CMake.
         </p>
 
         <div className="mt-4 rounded-xl border border-purple-200/10 bg-[#090612]/90 p-4 font-mono text-xs text-purple-100/90 space-y-2 overflow-x-auto">
@@ -120,13 +119,14 @@ export function WindowsBuildPanel({
           </li>
           <li className="border-b border-purple-200/10 pb-2.5">
             <span className="font-medium text-purple-50">
-              Studio Unloads Completely:
+              Single App &amp; Zero-Resident UI:
             </span>{' '}
-            Closing the UI exits{' '}
+            Closing{' '}
             <span className="font-mono text-xs text-purple-100">
-              DSRWallStudio.exe
+              DSRWall.exe
             </span>{' '}
-            at 0 MB resident, leaving only the lean daemon.
+            unloads all UI and ImGui surfaces and keeps playing cleanly in the
+            system tray under 20 MB RAM.
           </li>
           <li className="border-b border-purple-200/10 pb-2.5">
             <span className="font-medium text-purple-50">

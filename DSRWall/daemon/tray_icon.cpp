@@ -52,7 +52,7 @@ bool TrayAndHotkeyManager::Initialize(HINSTANCE hInst, const DSRConfig& cfg, con
     m_nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     m_nid.uCallbackMessage = WM_TRAY_CALLBACK;
     m_nid.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
-    wcscpy_s(m_nid.szTip, L"DSRWall Daemon (Ultra-Lean Engine)");
+    wcscpy_s(m_nid.szTip, L"DSRWall (Live Wallpaper Engine)");
     Shell_NotifyIconW(NIM_ADD, &m_nid);
 
     UpdateHotkeys(cfg);
@@ -101,7 +101,7 @@ void TrayAndHotkeyManager::ShowContextMenu() {
     AppendMenuW(menu, MF_STRING | (m_muted ? MF_CHECKED : 0), ID_TOGGLE_MUTE, L"Mute Wallpaper Audio");
     AppendMenuW(menu, MF_STRING | (m_paused ? MF_CHECKED : 0), ID_TOGGLE_PAUSE, L"Pause Playback");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu, MF_STRING, ID_QUIT, L"Exit DSRWall Daemon");
+    AppendMenuW(menu, MF_STRING, ID_QUIT, L"Quit DSRWall");
 
     POINT pt{};
     GetCursorPos(&pt);

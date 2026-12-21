@@ -1,9 +1,11 @@
 #include "mf_decoder.hpp"
+#include <d3d10.h>
 #include <mferror.h>
 #include <propvarutil.h>
 #include <shlwapi.h>
 #include <algorithm>
 #include <cctype>
+#include <cwctype>
 
 #pragma comment(lib, "mfplat.lib")
 #pragma comment(lib, "mfreadwrite.lib")

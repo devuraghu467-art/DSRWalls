@@ -1,11 +1,17 @@
 #include "renderer.hpp"
+#include "embedded_shaders.hpp"
 #include <d3dcompiler.h>
 #include <shobjidl.h>
 #include <wincodec.h>
 #include <psapi.h>
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <filesystem>
+
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
 
 namespace fs = std::filesystem;
 
@@ -110,14 +116,27 @@ bool WallpaperRenderer::CreateShaders() {
     Microsoft::WRL::ComPtr<ID3DBlob> vsBlob, psBlob, errBlob;
     UINT compileFlags = D3DCOMPILE_OPTIMIZATION_LEVEL3;
 
-    if (FAILED(D3DCompileFromFile(vsPath.c_str(), nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE,
-        "main", "vs_5_0", compileFlags, 0, &vsBlob, &errBlob))) {
-        return false;
+    HRESULT hrVs = E_FAIL;
+    if (fs::exists(vsPath)) {
+        hrVs = D3DCompileFromFile(vsPath.c_str(), nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE,
+            "main", "vs_5_0", compileFlags, 0, &vsBlob, &errBlob);
     }
-    if (FAILED(D3DCompileFromFile(psPath.c_str(), nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE,
-        "main", "ps_5_0", compileFlags, 0, &psBlob, &errBlob))) {
-        return false;
+    if (FAILED(hrVs)) {
+        hrVs = D3DCompile(shaders::kWallpaperVS, std::strlen(shaders::kWallpaperVS), "embedded_vs.hlsl",
+            nullptr, nullptr, "main", "vs_5_0", compileFlags, 0, &vsBlob, &errBlob);
     }
+    if (FAILED(hrVs)) return false;
+
+    HRESULT hrPs = E_FAIL;
+    if (fs::exists(psPath)) {
+        hrPs = D3DCompileFromFile(psPath.c_str(), nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE,
+            "main", "ps_5_0", compileFlags, 0, &psBlob, &errBlob);
+    }
+    if (FAILED(hrPs)) {
+        hrPs = D3DCompile(shaders::kWallpaperPS, std::strlen(shaders::kWallpaperPS), "embedded_ps.hlsl",
+            nullptr, nullptr, "main", "ps_5_0", compileFlags, 0, &psBlob, &errBlob);
+    }
+    if (FAILED(hrPs)) return false;
 
     if (FAILED(m_device->CreateVertexShader(vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), nullptr, &m_vs))) {
         return false;
@@ -507,8 +526,7 @@ bool WallpaperRenderer::RenderFrame(
         m_ctx->PSSetShaderResources(0, 4, nulls);
 
         UINT syncInterval = disp.vsync ? 1 : 0;
-        UINT presentFlags = disp.vsync ? 0 : DXGI_PRESENT_ALLOW_TEARING;
-        HRESULT hr = ms.swapChain->Present(syncInterval, presentFlags);
+        HRESULT hr = ms.swapChain->Present(syncInterval, 0);
         if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
             m_deviceLost = true;
             return false;

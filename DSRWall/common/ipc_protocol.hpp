@@ -18,6 +18,7 @@ enum class IpcCommand : uint32_t {
     SeekMs = 8,
     GetTelemetry = 9,
     TrimWorkingSet = 10,
+    OpenStudio = 11,
     QuitDaemon = 99
 };
 
