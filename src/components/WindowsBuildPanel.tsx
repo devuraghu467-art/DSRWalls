@@ -54,12 +54,20 @@ export function WindowsBuildPanel({
           </h3>
         </div>
         <p className="mt-2 text-sm text-purple-200/75 leading-relaxed">
-          The native C++20 / DirectX 11 engine is saved in the{' '}
-          <span className="font-mono text-purple-100">DSRWall/</span> folder.
-          Compile once with Visual Studio Build Tools and CMake to produce{' '}
-          <span className="font-mono text-purple-100">DSRWallDaemon.exe</span>{' '}
-          (&lt;20 MB RAM) and{' '}
-          <span className="font-mono text-purple-100">DSRWallStudio.exe</span>.
+          The native C++20 / DirectX 11 source code lives in{' '}
+          <span className="font-mono text-purple-100">DSRWall/</span>. Because
+          this cloud preview runs on Linux, pre-compiled{' '}
+          <span className="font-mono text-purple-100">.exe</span> binaries
+          must be compiled on Windows—either automatically via the included
+          GitHub Actions workflow (
+          <span className="font-mono text-purple-100">
+            .github/workflows/build-windows.yml
+          </span>
+          ) to download{' '}
+          <span className="font-mono text-purple-100">
+            DSRWall-Windows-x64.zip
+          </span>
+          , or locally with Visual Studio Build Tools and CMake.
         </p>
 
         <div className="mt-4 rounded-xl border border-purple-200/10 bg-[#090612]/90 p-4 font-mono text-xs text-purple-100/90 space-y-2 overflow-x-auto">
